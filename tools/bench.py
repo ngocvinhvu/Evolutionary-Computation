@@ -7,12 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ap = argparse.ArgumentParser()
-ap.add_argument("instances", nargs="+")
+ap.add_argument("instances", nargs="*")
+ap.add_argument("--from-ref", action="store_true", help="chay moi cap (instance, m) co trong file --ref")
 ap.add_argument("--time", type=float, default=55)
 ap.add_argument("--seeds", default="42")
 ap.add_argument("--m", default="1,2,3,4")
 ap.add_argument("--jobs", type=int, default=4)
 ap.add_argument("--solver", default="memetic", help="ils hoac memetic")
+ap.add_argument("--extra", default="", help="tham so bo sung truyen cho solver, vi du \"--edu 200\"")
 ap.add_argument("--ref", default=os.path.join(ROOT, "data", "reference_kuleuven_2010.csv"))
 ap.add_argument("--out", default=None)
 a = ap.parse_args()
@@ -26,7 +28,7 @@ def run(job):
     inst = os.path.join(ROOT, "data", name + ".txt")
     sol = os.path.join(tmp, f"{name}_{m}_{seed}.txt")
     p = subprocess.run([os.path.join(ROOT, "bin", a.solver), inst, "-m", str(m), "--seed", str(seed),
-                        "--time", str(a.time), "--out", sol], capture_output=True, text=True)
+                        "--time", str(a.time), "--out", sol] + a.extra.split(), capture_output=True, text=True)
     bt = re.search(r"best_time=([\d.]+)", p.stderr)
     c = subprocess.run([os.path.join(ROOT, "bin", "checker"), inst, sol, "-m", str(m)],
                        capture_output=True, text=True)
@@ -37,7 +39,10 @@ def run(job):
                 gap_pct=f"{100 * (r - profit) / r:.2f}" if r else "",
                 best_time_s=bt.group(1) if bt else "")
 
-jobs = [(n, int(m), int(s)) for n in a.instances for m in a.m.split(",") for s in a.seeds.split(",")]
+if a.from_ref:
+    jobs = [(n, m, int(s)) for (n, m) in ref for s in a.seeds.split(",")]
+else:
+    jobs = [(n, int(m), int(s)) for n in a.instances for m in a.m.split(",") for s in a.seeds.split(",")]
 with ThreadPoolExecutor(a.jobs) as ex:
     rows = list(ex.map(run, jobs))
 os.makedirs(os.path.dirname(a.out), exist_ok=True)

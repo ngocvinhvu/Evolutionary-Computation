@@ -112,8 +112,11 @@ Mỗi cá thể ban đầu được tạo bằng **chèn tham lam ngẫu nhiên 
 Khi khởi tạo, `α` được chọn ngẫu nhiên trong {1, 2, 3} và `nhiễu = 0,5` để các cá thể khác nhau.
 Sau đó cá thể qua tìm kiếm cục bộ và 200 vòng giáo dục.
 
-Để nhanh, vị trí chèn tốt nhất được lưu theo cặp (khách, tuyến); sau mỗi lần chèn chỉ tính lại
-cho tuyến vừa thay đổi.
+Để nhanh, vị trí chèn tốt nhất được lưu trong một bộ nhớ đệm theo cặp (khách, tuyến). Mỗi tuyến
+mang một số phiên bản, đổi mỗi khi tuyến thay đổi; kết quả đệm được dùng lại chừng nào phiên bản
+còn khớp, kể cả giữa các vòng phá – dựng lại. Sau mỗi lần chèn chỉ tính lại cho tuyến vừa thay
+đổi, và bỏ qua các khách vốn đã không chèn được vào tuyến đó. Trên `pr15` với 4 xe, cải tiến này
+tăng số vòng phá – dựng lại mỗi giây lên khoảng 5,6 lần.
 
 ## 5. Lai ghép
 
@@ -140,8 +143,8 @@ vòng (tham số `--edu`):
 
    | Cách phá | Xác suất | Nội dung |
    |---|---|---|
-   | Gỡ đoạn | 40% | Gỡ một đoạn khách liên tiếp trong tuyến (dài tối đa nửa tuyến; 5% số lần gỡ cả tuyến). Mỗi tuyến bị chọn với xác suất 0,7 và luôn có ít nhất một tuyến bị gỡ. |
-   | Gỡ ngẫu nhiên | 30% | Gỡ ngẫu nhiên từ 1 đến 30% số khách đang phục vụ. |
+   | Gỡ đoạn | 40% | Gỡ một đoạn khách liên tiếp trong tuyến (dài tối đa 1/4 tuyến; 5% số lần gỡ cả tuyến). Mỗi tuyến bị chọn với xác suất 0,7 và luôn có ít nhất một tuyến bị gỡ. |
+   | Gỡ ngẫu nhiên | 30% | Gỡ ngẫu nhiên từ 1 đến 10% số khách đang phục vụ. |
    | Gỡ theo vùng | 30% | Chọn một khách hạt giống, gỡ các khách đang phục vụ gần nó nhất (cùng số lượng như trên). |
 
 2. **Dựng lại.** Chèn tham lam ngẫu nhiên hóa như mục 4, với `α` ngẫu nhiên trong {1, 2, 3};
@@ -163,17 +166,19 @@ Thủ tục tìm kiếm cục bộ lặp tối đa 3 vòng các bước dưới 
 | Or-opt trong tuyến | Rút ngắn tuyến | Dời một khách sang vị trí khác cách tối đa 6 vị trí; nhận nếu tuyến khả thi và về depot sớm hơn. |
 | 2-opt trong tuyến | Rút ngắn tuyến | Đảo một đoạn dài tối đa 7 khách; cùng tiêu chí nhận. |
 | Relocate giữa các tuyến | Rút ngắn tuyến | Chuyển một khách sang tuyến khác nếu tổng thời điểm về depot của hai tuyến giảm. |
+| 2-opt* giữa các tuyến | Rút ngắn tuyến | Hai tuyến trao đổi phần đuôi cho nhau; kiểm tra khả thi O(1) nhờ `maxShift`, nhận nếu tổng thời điểm về depot giảm. |
 | Insert | Tăng lợi ích | Chèn tham lam không nhiễu với `α = 2`. |
 | Replace | Tăng lợi ích | Thay một khách đang phục vụ bằng một khách chưa phục vụ có lợi ích cao hơn tại cùng vị trí; kiểm tra khả thi O(1) nhờ `maxShift`. |
 
-Ba toán tử đầu không trực tiếp tăng lợi ích: chúng giải phóng thời gian trên tuyến để Insert và
+Bốn toán tử đầu không trực tiếp tăng lợi ích: chúng giải phóng thời gian trên tuyến để Insert và
 Replace có chỗ đưa thêm khách vào.
 
 ## 8. Kho tuyến và ghép tuyến
 
 Áp dụng khi `m ≥ 2`, theo ý tưởng tái tổ hợp tuyến của I3CH (Hu và Lim, 2014).
 
-- **Kho tuyến.** Mọi tuyến của các cá thể đã qua giáo dục được lưu lại, mỗi tập khách chỉ lưu
+- **Kho tuyến.** Mọi tuyến của các cá thể đã qua giáo dục, và của mỗi nghiệm tốt hơn tìm thấy
+  trong pha giáo dục, được lưu lại, mỗi tập khách chỉ lưu
   một tuyến. Khi kho vượt 6000 tuyến thì giữ lại 3000 tuyến có lợi ích cao nhất.
 - **Ghép tuyến.** Mỗi 10 thế hệ, tìm `m` tuyến đôi một không chung khách có tổng lợi ích lớn
   nhất. Đây là bài toán đóng gói tập hợp (set packing), được giải bằng **nhánh cận tự cài**:
@@ -247,7 +252,27 @@ trường hợp tiêu biểu:
 | pr15 | 3 | 1501 | 1595 | 1694 |
 | pr15 | 4 | 1869 | 1958 | 2072 |
 
-Kết quả đầy đủ: `results/bench_ils.csv` và `results/bench_memetic.csv`.
+Kết quả đầy đủ: `results/bench_ils.csv` và `results/bench_memetic.csv`. Hai bảng trên được đo
+với phiên bản memetic đầu tiên, trước các cải tiến tốc độ và 2-opt*.
+
+### So với BKS trong tài liệu
+
+BKS lấy từ Bảng 8 của Amarouche và cộng sự (2020): 57 cặp (instance, m) mà bài báo đó lập kỷ lục
+mới, tức các trường hợp khó nhất của benchmark (`data/bks_amarouche2020.csv`). Chạy 55 giây,
+seed 42, 8 tiến trình song song; cả 57 nghiệm hợp lệ.
+
+| | Cordeau (37 cặp) | Solomon (20 cặp) |
+|---|---|---|
+| Vượt BKS | 3 | 1 |
+| Bằng BKS | 14 | 9 |
+| Kém BKS | 20 | 10 |
+| Kém trung bình | 0,19% | 0,06% |
+| Kém nhiều nhất | 1,29% | 0,38% |
+| Điểm theo công thức của đề | 99,79 | 99,92 |
+
+Các giá trị vượt BKS 2020 chưa được đối chiếu với tài liệu sau 2020. Kết quả đầy đủ:
+`results/bench_memetic_vs_amarouche2020.csv`; bảng BKS 2017 của Gunawan và cộng sự ở
+`data/bks_gunawan2017.csv`.
 
 ## 13. Build và chạy
 
@@ -317,12 +342,13 @@ Ngoài ra:
 
 ## 15. Hạn chế và việc còn lại
 
-- Chưa so với BKS hiện hành; cần bảng BKS do giảng viên công bố.
+- Mới so với BKS của 57 cặp (2020) và 50 cặp (2017); chưa có bảng BKS đầy đủ cho cả benchmark.
+- Trên một số instance Cordeau, thuật toán tìm được nghiệm tốt sớm rồi không cải thiện thêm đến hết giờ.
 - Mới chạy 1 seed cho mỗi cấu hình, chưa đánh giá độ ổn định trên 5 seed của đề.
 - Tham số (kích thước quần thể, số vòng giáo dục, nhiệt độ, tần suất ghép tuyến) chưa được
   tinh chỉnh.
 - Chưa có ablation study cho từng thành phần và chưa vẽ biểu đồ hội tụ.
-- Chưa cài Swap và 2-opt* giữa các tuyến.
+- Chưa cài Swap giữa các tuyến và phép tách tối ưu (Split) trên giant tour.
 
 ## 16. Tài liệu tham khảo
 
@@ -330,4 +356,9 @@ Ngoài ra:
   search for the team orienteering problem with time windows. *Computers & Operations Research*.
 - Q. Hu, A. Lim (2014). An iterative three-component heuristic for the team orienteering problem
   with time windows. *European Journal of Operational Research*.
+- A. Gunawan, H. C. Lau, P. Vansteenwegen, K. Lu (2017). Well-tuned algorithms for the Team
+  Orienteering Problem with Time Windows. *Journal of the Operational Research Society*.
+- Y. Amarouche, R. N. Guibadj, E. Chaalal, A. Moukrim (2020). Effective neighborhood search with
+  optimal splitting and adaptive memory for the team orienteering problem with time windows.
+  *Computers & Operations Research* 123, 105039.
 - KU Leuven, The Orienteering Problem: Test Instances. https://www.mech.kuleuven.be/en/mim/op
