@@ -1,67 +1,333 @@
-# TOPTW – Tính toán tiến hóa
+# TOPTW – Thuật toán Memetic
 
-Parser, checker, ILS baseline và thuật toán Memetic (C++17, không dùng thư viện ngoài) cho bài toán
-Team Orienteering Problem with Time Windows.
+Lời giải cho bài toán **Team Orienteering Problem with Time Windows (TOPTW)**, học phần
+Tính toán tiến hóa. Viết bằng C++17, không dùng thư viện ngoài, chạy trên 1 core.
 
-## Build
+Repo gồm:
+
+- `bin/memetic`: solver chính (thuật toán Memetic).
+- `bin/ils`: baseline Iterated Local Search để so sánh.
+- `bin/checker`: bộ kiểm tra nghiệm độc lập.
+
+## Mục lục
+
+1. [Bài toán](#1-bài-toán)
+2. [Tổng quan thuật toán](#2-tổng-quan-thuật-toán)
+3. [Biểu diễn nghiệm và kiểm tra khả thi O(1)](#3-biểu-diễn-nghiệm-và-kiểm-tra-khả-thi-o1)
+4. [Khởi tạo quần thể](#4-khởi-tạo-quần-thể)
+5. [Lai ghép](#5-lai-ghép)
+6. [Giáo dục: phá – dựng lại với mô phỏng luyện kim](#6-giáo-dục-phá--dựng-lại-với-mô-phỏng-luyện-kim)
+7. [Tìm kiếm cục bộ](#7-tìm-kiếm-cục-bộ)
+8. [Kho tuyến và ghép tuyến](#8-kho-tuyến-và-ghép-tuyến)
+9. [Quản lý quần thể](#9-quản-lý-quần-thể)
+10. [Bảo đảm nghiệm hợp lệ](#10-bảo-đảm-nghiệm-hợp-lệ)
+11. [Baseline ILS](#11-baseline-ils)
+12. [Kết quả thực nghiệm](#12-kết-quả-thực-nghiệm)
+13. [Build và chạy](#13-build-và-chạy)
+14. [Dữ liệu](#14-dữ-liệu)
+15. [Hạn chế và việc còn lại](#15-hạn-chế-và-việc-còn-lại)
+16. [Tài liệu tham khảo](#16-tài-liệu-tham-khảo)
+
+## 1. Bài toán
+
+Cho `n` khách hàng, một depot và tối đa `m` xe. Khách `i` có lợi ích `p_i`, thời gian phục vụ
+`s_i` và cửa sổ thời gian `[a_i, b_i]`. Mỗi xe đi một tuyến bắt đầu và kết thúc tại depot,
+phải về trước hạn `Tmax`. Xe được đến sớm và chờ, nhưng phải bắt đầu phục vụ không muộn hơn
+`b_i`. Mỗi khách được phục vụ nhiều nhất một lần và không bắt buộc phục vụ hết.
+
+Mục tiêu: **tối đa tổng lợi ích của các khách được phục vụ.**
+
+## 2. Tổng quan thuật toán
+
+Thuật toán là một **Memetic Algorithm**: giải thuật di truyền trạng thái ổn định (steady-state),
+trong đó mỗi cá thể con được cải thiện bằng một pha tìm kiếm lân cận trước khi vào quần thể.
+
+```
+Khởi tạo quần thể P (8 cá thể) bằng chèn tham lam ngẫu nhiên + giáo dục
+lặp cho đến hết thời gian:
+    A ← chọn giải đấu nhị phân từ P;  B ← chọn ngẫu nhiên từ P
+    C ← LaiGhép(A, B)                    # theo tuyến hoặc cắt theo thời gian
+    C ← TìmKiếmCụcBộ(C)
+    C ← GiáoDục(C)                       # 400 vòng phá – dựng lại + mô phỏng luyện kim
+    đưa các tuyến của C vào kho tuyến
+    cập nhật P bằng C
+    mỗi 10 thế hệ (khi m ≥ 2):
+        S ← GhépTuyến(kho tuyến)         # chọn m tuyến rời nhau tốt nhất
+        S ← GiáoDục(TìmKiếmCụcBộ(S));  cập nhật P bằng S
+    nếu 60 thế hệ không cải thiện: giữ cá thể tốt nhất, sinh lại phần còn lại
+```
+
+Ánh xạ với yêu cầu của đề:
+
+| Yêu cầu của đề | Thành phần tương ứng |
+|---|---|
+| Biểu diễn nghiệm, khởi tạo quần thể | Mục 3, 4 |
+| Toán tử lai ghép, đột biến | Lai ghép (mục 5); phá – dựng lại đóng vai trò đột biến (mục 6) |
+| Bảo đảm tính khả thi với cửa sổ thời gian | Mọi toán tử chỉ sinh nghiệm khả thi (mục 3, 10) |
+| Chiến lược cải tiến chất lượng nghiệm | Giáo dục, tìm kiếm cục bộ, ghép tuyến (mục 6, 7, 8) |
+
+## 3. Biểu diễn nghiệm và kiểm tra khả thi O(1)
+
+**Biểu diễn.** Một nghiệm gồm `m` tuyến, mỗi tuyến là dãy khách theo thứ tự phục vụ, cùng một
+mảng đánh dấu khách đã được phục vụ. Thuật toán không dùng hàm phạt: nghiệm luôn khả thi.
+
+**Lịch trình tuyến.** Với mỗi khách ở vị trí `j` trong tuyến, lưu:
+
+- `start_j`: thời điểm bắt đầu phục vụ, `start_j = max(a_j, đến_j)`;
+- `wait_j`: thời gian chờ, `wait_j = start_j − đến_j`;
+- `maxShift_j`: lượng tối đa có thể lùi `start_j` mà cả phần còn lại của tuyến vẫn khả thi:
+
+```
+maxShift_j = min( b_j − start_j ,  wait_{j+1} + maxShift_{j+1} )
+```
+
+Với khách cuối tuyến, vế phải thứ hai là `Tmax − (thời điểm về depot)`.
+
+**Chèn khách `k` vào giữa `i` và `j`.** Độ dịch gây ra cho `j` là
+
+```
+shift = t(i,k) + wait_k + s_k + t(k,j) − t(i,j)
+```
+
+Phép chèn khả thi khi và chỉ khi `start_k ≤ b_k` và `shift ≤ wait_j + maxShift_j`. Nhờ vậy mỗi
+vị trí chèn được kiểm tra trong O(1) thay vì phải mô phỏng lại cả tuyến. Kỹ thuật này theo
+Vansteenwegen và cộng sự (2009).
+
+**Số học nguyên.** Mọi đại lượng thời gian được lưu bằng số nguyên 64-bit, đơn vị 10⁻⁶. Khoảng
+cách Euclid được cắt (làm tròn xuống) theo quy ước KU Leuven: 1 chữ số thập phân cho Solomon,
+2 chữ số cho Cordeau. Việc so sánh với cửa sổ thời gian vì thế không phụ thuộc sai số dấu phẩy
+động.
+
+**Tiền xử lý.** Khách có lợi ích 0, hoặc không thể phục vụ ngay cả khi đi thẳng từ depot rồi
+quay về, bị loại khỏi danh sách ứng viên.
+
+## 4. Khởi tạo quần thể
+
+Mỗi cá thể ban đầu được tạo bằng **chèn tham lam ngẫu nhiên hóa**:
+
+1. Với mỗi khách chưa phục vụ `k`, tìm vị trí chèn khả thi có `shift` nhỏ nhất trong từng tuyến.
+2. Tính điểm `ratio = p_k^α / shift × (1 + nhiễu × u)`, với `u` ngẫu nhiên đều trong [0, 1).
+3. Chèn khách có điểm cao nhất, lặp lại đến khi không chèn được nữa.
+
+Khi khởi tạo, `α` được chọn ngẫu nhiên trong {1, 2, 3} và `nhiễu = 0,5` để các cá thể khác nhau.
+Sau đó cá thể qua tìm kiếm cục bộ và 200 vòng giáo dục.
+
+Để nhanh, vị trí chèn tốt nhất được lưu theo cặp (khách, tuyến); sau mỗi lần chèn chỉ tính lại
+cho tuyến vừa thay đổi.
+
+## 5. Lai ghép
+
+Hai toán tử, chọn ngẫu nhiên với xác suất bằng nhau (khi `m = 1` chỉ dùng toán tử thứ hai).
+
+**Lai ghép theo tuyến.** Con giữ nguyên một số tuyến ngẫu nhiên của cha A (từ 1 đến `m − 1`
+tuyến). Các tuyến còn lại lấy từ cha B, ưu tiên tuyến còn nhiều lợi ích nhất sau khi bỏ các
+khách đã có trong con.
+
+**Lai ghép cắt theo thời gian.** Chọn ngẫu nhiên một mốc `τ` trong khoảng 15%–85% của `Tmax`.
+Mỗi tuyến con lấy phần đầu của tuyến A (các khách bắt đầu phục vụ không muộn hơn `τ`), rồi nối
+lần lượt các khách của một tuyến B bắt đầu phục vụ sau `τ`, bỏ qua khách trùng hoặc khách nối
+vào làm tuyến mất khả thi. Toán tử này giữ được cấu trúc thời gian của cả hai cha, phù hợp với
+bài toán có cửa sổ thời gian, và dùng được cả khi chỉ có một xe.
+
+Sau cả hai kiểu lai ghép, con được lấp đầy bằng chèn tham lam.
+
+## 6. Giáo dục: phá – dựng lại với mô phỏng luyện kim
+
+Đây là thành phần "memetic" chính và cũng đóng vai trò đột biến. Mỗi cá thể con trải qua 400
+vòng (tham số `--edu`):
+
+1. **Phá.** Gỡ một phần khách khỏi nghiệm hiện tại bằng một trong ba cách:
+
+   | Cách phá | Xác suất | Nội dung |
+   |---|---|---|
+   | Gỡ đoạn | 40% | Gỡ một đoạn khách liên tiếp trong tuyến (dài tối đa nửa tuyến; 5% số lần gỡ cả tuyến). Mỗi tuyến bị chọn với xác suất 0,7 và luôn có ít nhất một tuyến bị gỡ. |
+   | Gỡ ngẫu nhiên | 30% | Gỡ ngẫu nhiên từ 1 đến 30% số khách đang phục vụ. |
+   | Gỡ theo vùng | 30% | Chọn một khách hạt giống, gỡ các khách đang phục vụ gần nó nhất (cùng số lượng như trên). |
+
+2. **Dựng lại.** Chèn tham lam ngẫu nhiên hóa như mục 4, với `α` ngẫu nhiên trong {1, 2, 3};
+   nhiễu 0,2 trong 3/4 số lần và 1,0 trong 1/4 số lần.
+3. **Replace**, rồi chèn lại nếu Replace có thay đổi (mục 7).
+4. Nếu nghiệm mới không kém nghiệm hiện tại, chạy **tìm kiếm cục bộ đầy đủ** (mục 7).
+5. **Chấp nhận theo mô phỏng luyện kim.** Với `Δ = lợi ích mới − lợi ích hiện tại`: chấp nhận
+   nếu `Δ ≥ 0`, ngược lại chấp nhận với xác suất `exp(Δ / T)`. Nhiệt độ giảm tuyến tính từ
+   `T₀ = 0,3 × (lợi ích trung bình của một khách)` về 0 trong suốt pha giáo dục.
+
+Pha giáo dục trả về nghiệm tốt nhất nó gặp, không phải nghiệm cuối cùng.
+
+## 7. Tìm kiếm cục bộ
+
+Thủ tục tìm kiếm cục bộ lặp tối đa 3 vòng các bước dưới đây, dừng khi lợi ích không tăng nữa.
+
+| Toán tử | Mục đích | Nội dung |
+|---|---|---|
+| Or-opt trong tuyến | Rút ngắn tuyến | Dời một khách sang vị trí khác cách tối đa 6 vị trí; nhận nếu tuyến khả thi và về depot sớm hơn. |
+| 2-opt trong tuyến | Rút ngắn tuyến | Đảo một đoạn dài tối đa 7 khách; cùng tiêu chí nhận. |
+| Relocate giữa các tuyến | Rút ngắn tuyến | Chuyển một khách sang tuyến khác nếu tổng thời điểm về depot của hai tuyến giảm. |
+| Insert | Tăng lợi ích | Chèn tham lam không nhiễu với `α = 2`. |
+| Replace | Tăng lợi ích | Thay một khách đang phục vụ bằng một khách chưa phục vụ có lợi ích cao hơn tại cùng vị trí; kiểm tra khả thi O(1) nhờ `maxShift`. |
+
+Ba toán tử đầu không trực tiếp tăng lợi ích: chúng giải phóng thời gian trên tuyến để Insert và
+Replace có chỗ đưa thêm khách vào.
+
+## 8. Kho tuyến và ghép tuyến
+
+Áp dụng khi `m ≥ 2`, theo ý tưởng tái tổ hợp tuyến của I3CH (Hu và Lim, 2014).
+
+- **Kho tuyến.** Mọi tuyến của các cá thể đã qua giáo dục được lưu lại, mỗi tập khách chỉ lưu
+  một tuyến. Khi kho vượt 6000 tuyến thì giữ lại 3000 tuyến có lợi ích cao nhất.
+- **Ghép tuyến.** Mỗi 10 thế hệ, tìm `m` tuyến đôi một không chung khách có tổng lợi ích lớn
+  nhất. Đây là bài toán đóng gói tập hợp (set packing), được giải bằng **nhánh cận tự cài**:
+  - tuyến được sắp theo lợi ích giảm dần;
+  - tập khách của mỗi tuyến lưu dạng bitset nên kiểm tra rời nhau rất nhanh;
+  - cắt nhánh khi `tổng hiện tại + (số tuyến còn thiếu) × lợi ích tuyến đang xét` không vượt
+    được kết quả tốt nhất;
+  - giới hạn 400 000 nút mỗi lần gọi.
+
+Nghiệm ghép được lấp đầy, qua tìm kiếm cục bộ và giáo dục, rồi vào quần thể. Bước này cho phép
+kết hợp các tuyến tốt tìm thấy ở những thời điểm và cá thể khác nhau.
+
+## 9. Quản lý quần thể
+
+- **Kích thước:** 8 cá thể (tham số `--pop`).
+- **Chọn lọc:** cha A qua giải đấu nhị phân, cha B chọn ngẫu nhiên.
+- **Không trùng lặp:** mỗi nghiệm có một chữ ký là XOR các số ngẫu nhiên 64-bit gắn với từng
+  khách được phục vụ. Cá thể có cùng tập khách với một cá thể đã có sẽ bị loại.
+- **Thay thế:** cá thể mới thay cá thể kém nhất nếu không kém hơn nó.
+- **Khởi động lại:** sau 60 thế hệ không cải thiện nghiệm tốt nhất, giữ lại cá thể tốt nhất và
+  sinh mới phần còn lại.
+
+## 10. Bảo đảm nghiệm hợp lệ
+
+- **Toán tử chỉ sinh nghiệm khả thi.** Mọi phép chèn, thay thế, di chuyển đều được kiểm tra
+  trước khi áp dụng.
+- **Sửa sau khi gỡ khách.** Vì khoảng cách bị cắt bớt chữ số thập phân, bất đẳng thức tam giác
+  có thể bị vi phạm nhẹ, nên việc gỡ một khách về lý thuyết có thể làm xe đến khách sau muộn hơn.
+  Sau mỗi lần gỡ, tuyến được tính lại và khách nào vi phạm sẽ bị loại.
+- **Checker nội bộ.** Trước khi ghi nhận một nghiệm tốt nhất mới, solver kiểm tra lại toàn bộ
+  nghiệm bằng chính hàm của `bin/checker`. Nghiệm không qua được sẽ bị bỏ.
+- **Ghi nghiệm bất cứ lúc nào.** Mỗi lần có nghiệm tốt hơn, file kết quả được ghi vào file tạm
+  rồi đổi tên, nên nếu bị dừng giữa chừng vẫn còn nguyên nghiệm hợp lệ gần nhất.
+- **Tự dừng.** Mặc định solver dừng ở 55 giây, chừa biên cho hạn 60 giây của đề.
+
+## 11. Baseline ILS
+
+`bin/ils` cài Iterated Local Search theo Vansteenwegen và cộng sự (2009):
+
+- chèn tham lam theo `p² / shift` đến khi không chèn được nữa;
+- shake: gỡ `s` khách liên tiếp ở mỗi tuyến, `s` tăng dần từ 1 đến `n / (3m)` rồi quay về 1;
+- sau 150 vòng không cải thiện thì quay về nghiệm tốt nhất.
+
+Khác bản gốc: vị trí bắt đầu gỡ là ngẫu nhiên theo seed, và thuật toán chạy tiếp đến hết giờ
+thay vì dừng.
+
+## 12. Kết quả thực nghiệm
+
+Cấu hình: 12 instance × `m` ∈ {1, 2, 3, 4} = 48 lần chạy, 55 giây mỗi lần, seed 42, chạy 6 tiến
+trình song song trên máy cá nhân (macOS). Mọi nghiệm được `bin/checker` xác nhận hợp lệ.
+
+"Tham chiếu" là cột "Best" trong file kết quả năm 2010 trên trang KU Leuven. **Đây không phải
+BKS hiện hành**; vượt giá trị này chưa nói lên khoảng cách tới các kết quả tốt nhất đã công bố.
+
+| | ILS | Memetic |
+|---|---|---|
+| Nghiệm hợp lệ | 48/48 | 48/48 |
+| Đạt hoặc vượt tham chiếu | 45/48 | 48/48 |
+| Chênh lệch trung bình so với tham chiếu | +1,37% | +2,54% |
+| Tổng lợi ích 48 lần chạy | 46 312 | 46 945 |
+
+So trực tiếp, Memetic tốt hơn ILS ở 25 lần chạy, bằng ở 23 và không lần nào kém hơn. Một số
+trường hợp tiêu biểu:
+
+| Instance | m | Tham chiếu | ILS | Memetic |
+|---|---|---|---|---|
+| r101 | 1 | 198 | 182 | 198 |
+| rc101 | 4 | 796 | 798 | 811 |
+| rc201 | 3 | 1657 | 1669 | 1698 |
+| pr05 | 4 | 1682 | 1749 | 1854 |
+| pr15 | 3 | 1501 | 1595 | 1694 |
+| pr15 | 4 | 1869 | 1958 | 2072 |
+
+Kết quả đầy đủ: `results/bench_ils.csv` và `results/bench_memetic.csv`.
+
+## 13. Build và chạy
+
+Cần trình biên dịch C++17 và `make`; `tools/` cần Python 3 (chỉ dùng thư viện chuẩn).
 
 ```
 make
 ```
 
-Sinh ra `bin/memetic` (solver chính), `bin/ils` (baseline) và `bin/checker`.
-
-## Chạy
-
 ```
 bin/memetic <instance> -m <số xe> [--seed S] [--time giây] [--out file] [--log file.csv]
             [--decimals auto|exact|K] [--pop P] [--edu N]
-bin/ils <instance> -m <số xe> [--seed S] [--time giây] [--out file] [--log file.csv]
-        [--decimals auto|exact|K] [--no-improve N]
+bin/ils     <instance> -m <số xe> [--seed S] [--time giây] [--out file] [--log file.csv]
+            [--decimals auto|exact|K] [--no-improve N]
 bin/checker <instance> <solution> -m <số xe> [--decimals auto|exact|K]
 ```
 
-- `--time`: mặc định 55 giây (chừa biên cho hạn 60 giây của đề).
-- `--out`: file nghiệm, được ghi lại mỗi khi tìm thấy nghiệm tốt hơn. Không có `--out` thì in ra stdout khi kết thúc.
-- `--log`: CSV `time_s,profit` để vẽ biểu đồ hội tụ.
-- `--decimals`: số chữ số thập phân giữ lại khi cắt khoảng cách Euclid. `auto` dùng 2 cho file tên bắt đầu bằng `p` (Cordeau `pr*`), 1 cho các file còn lại (Solomon); `exact` là không cắt.
-- `--pop`: kích thước quần thể (mặc định 8); `--edu`: số vòng LNS cho mỗi cá thể con (mặc định 400).
-- `checker` trả mã thoát 0 nếu nghiệm hợp lệ, 1 nếu không.
+| Tham số | Mặc định | Ý nghĩa |
+|---|---|---|
+| `-m` | bắt buộc | Số xe (file dữ liệu không chứa giá trị này). |
+| `--seed` | 42 | Hạt giống ngẫu nhiên. |
+| `--time` | 55 | Giới hạn thời gian, tính bằng giây. |
+| `--out` | (stdout) | File nghiệm, được ghi lại mỗi khi có nghiệm tốt hơn. |
+| `--log` | (không) | CSV `time_s,profit` để vẽ biểu đồ hội tụ. |
+| `--decimals` | `auto` | Số chữ số thập phân giữ lại khi cắt khoảng cách. `auto`: 2 cho file tên bắt đầu bằng `p`, 1 cho các file khác; `exact`: không cắt. |
+| `--pop` | 8 | Kích thước quần thể. |
+| `--edu` | 400 | Số vòng phá – dựng lại cho mỗi cá thể con. |
 
 Ví dụ:
 
 ```
-python3 tools/gen_instance.py 100 1 > data/test100.txt
-bin/ils data/test100.txt -m 2 --seed 42 --time 10 --out sol.txt --log conv.csv
-bin/checker data/test100.txt sol.txt -m 2
+bin/memetic data/r101.txt -m 1 --seed 42 --out sol.txt --log conv.csv
+bin/checker data/r101.txt sol.txt -m 1
 ```
 
-## Định dạng dữ liệu
+File nghiệm theo định dạng của đề, mỗi tuyến một dòng, không ghi depot và không ghi tuyến rỗng:
 
-Định dạng KU Leuven: hai dòng tiêu đề, sau đó mỗi đỉnh một dòng
-`i x y d S f a list O C`; đỉnh 0 là depot, `Tmax` là giờ đóng của depot.
-`tools/gen_instance.py` chỉ sinh dữ liệu thử nghiệm, không phải benchmark chính thức.
+```
+Route 1: 3 8 12 6
+Route 2: 5 9 2
+```
 
-## Cấu trúc
+`bin/checker` in `VALID profit=...` và trả mã thoát 0 nếu nghiệm hợp lệ; in `INVALID: lý do` và
+trả mã thoát 1 nếu không.
 
-- `src/toptw.hpp`: đọc instance, tính ma trận thời gian, kiểm tra nghiệm, đọc/ghi nghiệm.
-- `src/memetic.cpp`: thuật toán Memetic: quần thể, lai ghép theo tuyến và cắt theo thời gian, giáo dục bằng LNS + mô phỏng luyện kim, tìm kiếm cục bộ (Replace, Or-opt, 2-opt, Relocate), kho tuyến và ghép tuyến bằng nhánh cận.
-- `src/ils.cpp`: ILS baseline (chèn theo profit²/shift với MaxShift, shake gỡ đoạn liên tiếp).
-- `src/checker.cpp`: checker độc lập.
-
-## Dữ liệu benchmark
-
-`data/` chứa 105 instance tải từ trang KU Leuven (https://www.mech.kuleuven.be/en/mim/op):
-Solomon 100 khách (`c1*`, `r1*`, `rc1*`, `c2*`, `r2*`, `rc2*`), Solomon 50 khách (`50_*`),
-Cordeau (`pr01`–`pr20`), cùng `synthetic_test100.txt` là dữ liệu tự sinh.
-
-`data/reference_kuleuven_2010.csv` là cột "Best" trong file kết quả năm 2010 của KU Leuven
-cho m = 1..4. Đây là giá trị tham chiếu cũ, không phải BKS hiện hành.
-
-## Benchmark
+Chạy benchmark nhiều instance (kết quả ghi vào `results/bench_<solver>.csv`):
 
 ```
 python3 tools/bench.py --solver memetic --time 55 --seeds 42,123,2026,777,999 --m 1,2,3,4 --jobs 6 c101 r101 pr01
 ```
 
-Mỗi nghiệm được kiểm tra lại bằng `bin/checker`; kết quả ghi vào `results/bench_<solver>.csv`.
+## 14. Dữ liệu
+
+`data/` chứa 105 instance tải từ trang KU Leuven (https://www.mech.kuleuven.be/en/mim/op):
+
+- Solomon 100 khách: `c1*`, `r1*`, `rc1*`, `c2*`, `r2*`, `rc2*`;
+- Solomon 50 khách: `50_*`;
+- Cordeau: `pr01`–`pr20`.
+
+Định dạng: hai dòng tiêu đề, sau đó mỗi đỉnh một dòng `i x y d S f a list O C`. Đỉnh 0 là depot
+và `Tmax` là giờ đóng của depot.
+
+Ngoài ra:
+
+- `data/reference_kuleuven_2010.csv`: giá trị tham chiếu năm 2010 cho `m` = 1..4.
+- `data/synthetic_test100.txt`: dữ liệu tự sinh bằng `tools/gen_instance.py`, không phải benchmark.
+
+## 15. Hạn chế và việc còn lại
+
+- Chưa so với BKS hiện hành; cần bảng BKS do giảng viên công bố.
+- Mới chạy 1 seed cho mỗi cấu hình, chưa đánh giá độ ổn định trên 5 seed của đề.
+- Tham số (kích thước quần thể, số vòng giáo dục, nhiệt độ, tần suất ghép tuyến) chưa được
+  tinh chỉnh.
+- Chưa có ablation study cho từng thành phần và chưa vẽ biểu đồ hội tụ.
+- Chưa cài Swap và 2-opt* giữa các tuyến.
+
+## 16. Tài liệu tham khảo
+
+- P. Vansteenwegen, W. Souffriau, G. Vanden Berghe, D. Van Oudheusden (2009). Iterated local
+  search for the team orienteering problem with time windows. *Computers & Operations Research*.
+- Q. Hu, A. Lim (2014). An iterative three-component heuristic for the team orienteering problem
+  with time windows. *European Journal of Operational Research*.
+- KU Leuven, The Orienteering Problem: Test Instances. https://www.mech.kuleuven.be/en/mim/op
