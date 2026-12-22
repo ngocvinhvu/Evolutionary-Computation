@@ -288,9 +288,14 @@ Các cặp có nghiệm vượt BKS:
 | rc202, m=2 | 1523 | 1524 | 1/5 | Không |
 | rc207, m=2 | 1609 | 1610 | 1/5 | Không |
 
-Bốn cặp Cordeau vẫn vượt BKS dù khoảng cách được cắt chữ số hay tính chính xác. Bốn cặp Solomon
-chỉ hợp lệ khi cắt khoảng cách còn 1 chữ số thập phân. Chưa kiểm tra Amarouche và cộng sự dùng quy
-ước nào, và chưa đối chiếu với tài liệu sau 2020, nên chưa nhận các giá trị này là kỷ lục mới.
+Amarouche và cộng sự dùng đúng quy ước của solver này: khoảng cách Euclid được cắt xuống còn 1 chữ
+số thập phân với Solomon và 2 chữ số với Cordeau (mục 5.1 của bài báo: "rounded down to the first
+decimal for Solomon's instances and to the second decimal for Cordeau's instances"). Vì vậy cả 8 cặp
+trên đều so sánh được trực tiếp với BKS 2020. Bốn cặp Cordeau còn hợp lệ cả khi tính khoảng cách
+chính xác. Chưa đối chiếu với tài liệu sau 2020, nên chưa nhận các giá trị này là kỷ lục mới.
+
+BKS trong Bảng 8 là giá trị tốt nhất MS-ILS tìm được qua toàn bộ thực nghiệm của bài báo, kể cả các
+lần tinh chỉnh tham số và cấu hình chạy chậm, không phải kết quả của một lần chạy thông thường.
 
 Độ ổn định còn kém trên Cordeau với m = 3 và 4: ví dụ pr20, m=3 cho từ 1676 đến 1711 tùy seed,
 và pr04, m=4 cho từ 1556 đến 1595. Một số cặp chưa seed nào đạt BKS, kém nhiều nhất là pr15, m=4
@@ -389,8 +394,8 @@ Ngoài ra:
 - Trên một số instance Cordeau, thuật toán tìm được nghiệm tốt sớm rồi không cải thiện thêm đến hết giờ.
 - Độ ổn định giữa các seed còn kém trên Cordeau với m = 3, 4 (trung bình 5 seed kém BKS tới 1,71%).
 - Solver dừng theo thời gian thực nên kết quả không lặp lại đúng được với cùng seed.
-- Chưa biết các bài báo BKS dùng quy ước làm tròn khoảng cách nào; các nghiệm Solomon vượt BKS phụ
-  thuộc vào việc cắt khoảng cách còn 1 chữ số thập phân.
+- Các nghiệm Solomon vượt BKS chỉ hợp lệ khi cắt khoảng cách còn 1 chữ số thập phân. Đây là quy ước
+  của benchmark và của Amarouche và cộng sự (2020); bộ chấm của đề có thể dùng quy ước khác.
 - Tham số (kích thước quần thể, số vòng giáo dục, nhiệt độ, tần suất ghép tuyến) chưa được
   tinh chỉnh.
 - Chưa có ablation study cho từng thành phần và chưa vẽ biểu đồ hội tụ.
