@@ -259,20 +259,51 @@ với phiên bản memetic đầu tiên, trước các cải tiến tốc độ 
 
 BKS lấy từ Bảng 8 của Amarouche và cộng sự (2020): 57 cặp (instance, m) mà bài báo đó lập kỷ lục
 mới, tức các trường hợp khó nhất của benchmark (`data/bks_amarouche2020.csv`). Chạy 55 giây,
-seed 42, 8 tiến trình song song; cả 57 nghiệm hợp lệ.
+5 seed (42, 123, 2026, 777, 999), 8 tiến trình song song trên máy 8 core (WSL); cả 285 nghiệm
+hợp lệ theo quy ước KU Leuven.
 
 | | Cordeau (37 cặp) | Solomon (20 cặp) |
 |---|---|---|
-| Vượt BKS | 3 | 1 |
-| Bằng BKS | 14 | 9 |
-| Kém BKS | 20 | 10 |
-| Kém trung bình | 0,19% | 0,06% |
-| Kém nhiều nhất | 1,29% | 0,38% |
-| Điểm theo công thức của đề | 99,79 | 99,92 |
+| Nghiệm tốt nhất vượt BKS | 4 | 4 |
+| Nghiệm tốt nhất bằng BKS | 14 | 8 |
+| Nghiệm tốt nhất kém BKS | 19 | 8 |
+| Kém trung bình (nghiệm tốt nhất) | 0,17% | 0,05% |
+| Kém trung bình (trung bình 5 seed) | 0,54% | 0,20% |
+| Kém nhiều nhất (trung bình 5 seed) | 1,71% (pr20, m=3) | 0,67% (r205, m=2) |
+| Điểm theo công thức của đề, trên 5 seed | 99,46 | 99,79 |
+| Nghiệm hợp lệ khi tính khoảng cách chính xác | 155/185 | 20/100 |
 
-Các giá trị vượt BKS 2020 chưa được đối chiếu với tài liệu sau 2020. Kết quả đầy đủ:
-`results/bench_memetic_vs_amarouche2020.csv`; bảng BKS 2017 của Gunawan và cộng sự ở
-`data/bks_gunawan2017.csv`.
+Điểm theo công thức của đề là trung bình của min(100, 100 × lợi ích / BKS) trên mọi lần chạy.
+
+Các cặp có nghiệm vượt BKS:
+
+| Cặp | BKS | Tốt nhất | Số seed vượt | Hợp lệ khi tính khoảng cách chính xác |
+|---|---|---|---|---|
+| pr13, m=4 | 1392 | 1396 | 2/5 | Có |
+| pr14, m=4 | 1688 | 1691 | 2/5 | Có |
+| pr20, m=4 | 2115 | 2117 | 1/5 | Có |
+| pr19, m=2 | 1041 | 1042 | 1/5 | Có |
+| r202, m=2 | 1353 | 1356 | 3/5 | Không |
+| r209, m=2 | 1423 | 1426 | 1/5 | Không |
+| rc202, m=2 | 1523 | 1524 | 1/5 | Không |
+| rc207, m=2 | 1609 | 1610 | 1/5 | Không |
+
+Bốn cặp Cordeau vẫn vượt BKS dù khoảng cách được cắt chữ số hay tính chính xác. Bốn cặp Solomon
+chỉ hợp lệ khi cắt khoảng cách còn 1 chữ số thập phân. Chưa kiểm tra Amarouche và cộng sự dùng quy
+ước nào, và chưa đối chiếu với tài liệu sau 2020, nên chưa nhận các giá trị này là kỷ lục mới.
+
+Độ ổn định còn kém trên Cordeau với m = 3 và 4: ví dụ pr20, m=3 cho từ 1676 đến 1711 tùy seed,
+và pr04, m=4 cho từ 1556 đến 1595. Một số cặp chưa seed nào đạt BKS, kém nhiều nhất là pr15, m=4
+(1,10%), pr19, m=4 (1,07%) và pr18, m=4 (0,90%).
+
+Solver dừng theo thời gian thực, nên cùng một seed có thể cho kết quả khác nhau giữa các lần chạy,
+tùy máy đang tải đến đâu.
+
+Kết quả đầy đủ: `results/bench_memetic_vs_amarouche2020_5seeds.csv`, nghiệm ở
+`results/solutions/bench_memetic_vs_amarouche2020_5seeds/`. Lần chạy 1 seed trước đó ở
+`results/bench_memetic_vs_amarouche2020.csv`. Bảng BKS 2017 của Gunawan và cộng sự ở
+`data/bks_gunawan2017.csv`; cả 30 cặp có trong cả hai bảng đều được Amarouche và cộng sự nâng lên,
+nên bảng 2017 không còn dùng làm mốc so sánh.
 
 ## 13. Build và chạy
 
@@ -324,6 +355,18 @@ Chạy benchmark nhiều instance (kết quả ghi vào `results/bench_<solver>.
 python3 tools/bench.py --solver memetic --time 55 --seeds 42,123,2026,777,999 --m 1,2,3,4 --jobs 6 c101 r101 pr01
 ```
 
+Chạy mọi cặp (instance, m) trong một bảng BKS:
+
+```
+python3 tools/bench.py --from-ref --ref data/bks_amarouche2020.csv --seeds 42,123,2026,777,999 \
+    --time 55 --jobs 8 --out results/bench_memetic_vs_amarouche2020_5seeds.csv
+```
+
+Nghiệm được lưu ở `results/solutions/<tên file --out>/<instance>_m<m>_s<seed>.txt`; đổi chỗ lưu bằng
+`--sol-dir`. Cột `valid_exact` cho biết nghiệm còn hợp lệ không khi tính khoảng cách chính xác
+(`checker --decimals exact`). Khi chạy nhiều seed, script in thêm bảng tóm tắt theo từng cặp: tốt
+nhất, trung bình, tệ nhất, khoảng cách tới BKS và số seed vượt BKS.
+
 ## 14. Dữ liệu
 
 `data/` chứa 105 instance tải từ trang KU Leuven (https://www.mech.kuleuven.be/en/mim/op):
@@ -344,7 +387,10 @@ Ngoài ra:
 
 - Mới so với BKS của 57 cặp (2020) và 50 cặp (2017); chưa có bảng BKS đầy đủ cho cả benchmark.
 - Trên một số instance Cordeau, thuật toán tìm được nghiệm tốt sớm rồi không cải thiện thêm đến hết giờ.
-- Mới chạy 1 seed cho mỗi cấu hình, chưa đánh giá độ ổn định trên 5 seed của đề.
+- Độ ổn định giữa các seed còn kém trên Cordeau với m = 3, 4 (trung bình 5 seed kém BKS tới 1,71%).
+- Solver dừng theo thời gian thực nên kết quả không lặp lại đúng được với cùng seed.
+- Chưa biết các bài báo BKS dùng quy ước làm tròn khoảng cách nào; các nghiệm Solomon vượt BKS phụ
+  thuộc vào việc cắt khoảng cách còn 1 chữ số thập phân.
 - Tham số (kích thước quần thể, số vòng giáo dục, nhiệt độ, tần suất ghép tuyến) chưa được
   tinh chỉnh.
 - Chưa có ablation study cho từng thành phần và chưa vẽ biểu đồ hội tụ.
