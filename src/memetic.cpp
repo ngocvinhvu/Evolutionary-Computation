@@ -4,8 +4,11 @@
 //  - Giao duc (education): LNS pha/dung lai voi tieu chi chap nhan mo phong luyen kim, kem
 //    tim kiem cuc bo: Replace, Or-opt/2-opt trong tuyen, Relocate giua cac tuyen.
 //  - Kho tuyen + ghep tuyen: chon m tuyen roi nhau co tong loi ich lon nhat bang nhanh can.
+//  - Chay theo pha: moi pha la mot quan the moi; khi tri tre thi luu ca the tot nhat va kho tuyen,
+//    roi bat dau pha moi. Cuoi cung gop ca the tinh hoa va kho tuyen cua moi pha.
 // Moi toan tu chi sinh nghiem kha thi; nghiem tot nhat duoc checker noi bo xac nhan truoc khi ghi.
 #include <chrono>
+#include <climits>
 #include <unordered_set>
 #include "toptw.hpp"
 
@@ -22,7 +25,12 @@ struct Rng {
 struct Route {
     std::vector<int> seq;
     std::vector<T> start, wait, maxShift;
+    // Theo vi tri chen p (0..sz): thoi diem roi khach truoc, do tre cho phep, do dai canh (truoc, sau).
+    std::vector<T> dep, slk, leg;
     T endArr = 0;
+    T maxSlack = 0;              // do tre lon nhat co the chen vao mot vi tri bat ky cua tuyen
+    int minProfit = 0;           // loi ich nho nhat trong tuyen
+    bool lsDone = false;         // durationLS da chay het tren noi dung hien tai
     u64 ver = 0;                 // dinh danh noi dung tuyen, doi moi lan tuyen thay doi
 };
 
@@ -52,11 +60,23 @@ struct Memetic {
     std::vector<u64> cVer;
     std::vector<int> cPos;
     std::vector<T> cShift;
+    // Bo nho dem cho Replace theo (khach, o tuyen): loi ich tang them tot nhat va vi tri.
+    std::vector<u64> rVer;
+    std::vector<int> rPos, rGain;
+    // Cap tuyen (theo phien ban) da duoc relocate / 2-opt* quet het ma khong cai thien.
+    struct PairKey { u64 a = 0, b = 0; };
+    std::vector<PairKey> relMemo, optMemo;
+    T triSlack = 2;              // d(i,k)+d(k,j)-d(i,j) > -triSlack (do cat chu so thap phan)
 
     // tham so
-    int popSize = 8, eduIters = 400, packEvery = 10, restartGens = 60;
-    double ruinFrac = 0.1, tempFactor = 0.3, segFrac = 0.25;
-    bool useTwoOptStar = true, richPool = true, keepBest = true;
+    int popSize = 8, eduIters = 400, packEvery = 10;
+    double ruinFrac = 0.1, tempFactor = 1.0, segFrac = 0.25;
+    bool useTwoOptStar = true, richPool = true;
+    double bigRuinProb = 0.1, bigRuinFrac = 0.3;   // thinh thoang pha manh de thoat cuc tri dia phuong
+    double finalFrac = 0.75;     // tu moc nay (ti le thoi gian) gop cac ca the tinh hoa va kho tuyen cua moi pha
+    double stagAlpha = 1.0, stagMinFrac = 0.04;    // pha dung khi khong cai thien lau hon max(min, alpha * thoi gian da can)
+    bool lazyInsert = true;      // danh gia luoi trong insertAll
+    bool poolReset = true;       // moi pha dung kho tuyen rieng
     double tieProb = 1.0;        // xac suat nhan nghiem cung loi ich nhung tong thoi gian dai hon
     double timeLimit = 55;
 
@@ -74,6 +94,9 @@ struct Memetic {
 
     Memetic(const Instance& inst, int m_, u64 seed) : I(inst), m(m_), rng(seed), zob(inst.n + 1), best(m_) {
         cVer.assign((size_t)(inst.n + 1) * m_, 0); cPos.assign(cVer.size(), -1); cShift.assign(cVer.size(), 0);
+        rVer.assign(cVer.size(), 0); rPos.assign(cVer.size(), -1); rGain.assign(cVer.size(), 0);
+        relMemo.assign(1 << 14, PairKey()); optMemo.assign(1 << 14, PairKey());
+        if (inst.decimals >= 0) { T u = SCALE; for (int k = 0; k < inst.decimals; k++) u /= 10; triSlack = 2 * u; }
         for (int a = 1; a <= 3; a++) pw[a].assign(I.n + 1, 0);
         double sum = 0;
         for (int k = 1; k <= I.n; k++) {
@@ -88,6 +111,10 @@ struct Memetic {
         if (!cand.empty()) avgProfit = sum / cand.size();
     }
 
+    static size_t pairSlot(u64 a, u64 b) { return (size_t)(((a * 0x9E3779B97F4A7C15ULL) ^ (b * 0xC2B2AE3D27D4EB4FULL)) >> 50); }
+    static bool memoHit(const std::vector<PairKey>& t, u64 a, u64 b) { const PairKey& e = t[pairSlot(a, b)]; return e.a == a && e.b == b; }
+    static void memoPut(std::vector<PairKey>& t, u64 a, u64 b) { PairKey& e = t[pairSlot(a, b)]; e.a = a; e.b = b; }
+
     double elapsed() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
     bool timeUp() const { return elapsed() >= timeLimit; }
 
@@ -96,25 +123,36 @@ struct Memetic {
     int recompute(Route& r) const {
         int sz = (int)r.seq.size(), viol = -1;
         r.ver = ++verCounter;
+        r.lsDone = false;
         r.start.resize(sz); r.wait.resize(sz); r.maxShift.resize(sz);
+        r.dep.resize(sz + 1); r.slk.resize(sz + 1); r.leg.resize(sz + 1);
         T t = I.open[0];
         int prev = 0;
         for (int p = 0; p < sz; p++) {
             int c = r.seq[p];
-            T arr = t + I.d(prev, c);
+            r.dep[p] = t; r.leg[p] = I.d(prev, c);
+            T arr = t + r.leg[p];
             r.start[p] = std::max(I.open[c], arr);
             r.wait[p] = r.start[p] - arr;
             if (r.start[p] > I.close[c] && viol < 0) viol = p;
             t = r.start[p] + I.serv[c];
             prev = c;
         }
-        r.endArr = t + I.d(prev, 0);
+        r.dep[sz] = t; r.leg[sz] = I.d(prev, 0);
+        r.endArr = t + r.leg[sz];
         if (r.endArr > I.tmax && viol < 0) viol = sz;
         T slack = I.tmax - r.endArr;
+        r.maxSlack = slack;
+        r.slk[sz] = slack;
+        int mp = INT_MAX;
         for (int p = sz; p-- > 0;) {
             r.maxShift[p] = std::min(I.close[r.seq[p]] - r.start[p], slack);
             slack = r.wait[p] + r.maxShift[p];
+            r.slk[p] = slack;
+            if (slack > r.maxSlack) r.maxSlack = slack;
+            if (I.profit[r.seq[p]] < mp) mp = I.profit[r.seq[p]];
         }
+        r.minProfit = mp;
         return viol;
     }
 
@@ -148,18 +186,31 @@ struct Memetic {
     // Vi tri chen k vao tuyen r co do dich nho nhat (O(1) moi vi tri nho MaxShift); -1 neu khong chen duoc.
     int evalInsert(const Route& r, int k, T& bestShift) const {
         int sz = (int)r.seq.size(), bp = -1;
-        for (int p = 0; p <= sz; p++) {
-            int prev = p ? r.seq[p - 1] : 0;
-            int next = p < sz ? r.seq[p] : 0;
-            T dep = p ? r.start[p - 1] + I.serv[prev] : I.open[0];
-            if (dep > I.close[k]) break;                 // dep tang dan theo vi tri: cac vi tri sau cung khong duoc
-            if (p < sz && r.start[p] + r.maxShift[p] < I.open[k] + I.serv[k]) continue;   // khach sau phai bat dau truoc khi k xong
-            T st = std::max(I.open[k], dep + I.d(prev, k));
-            if (st > I.close[k]) continue;
-            T shift = st + I.serv[k] + I.d(k, next) - (dep + I.d(prev, next));
-            T slack = p < sz ? r.wait[p] + r.maxShift[p] : I.tmax - r.endArr;
-            if (shift > slack) continue;
-            if (bp < 0 || shift < bestShift) { bestShift = shift; bp = p; }
+        const T minShiftK = I.serv[k] - triSlack;        // can duoi cua do dich khi chen k
+        if (minShiftK > r.maxSlack) return -1;
+        // Khach o vi tri p phai con bat dau duoc sau khi k xong; thoi diem bat dau muon nhat tang dan theo p.
+        const T need = I.open[k] + I.serv[k];
+        int lo = 0, hi = sz;
+        while (lo < hi) {
+            int mid = (lo + hi) >> 1;
+            if (r.start[mid] + r.maxShift[mid] < need) lo = mid + 1; else hi = mid;
+        }
+        const T* dk = &I.dist[(size_t)k * (I.n + 1)];   // ma tran doi xung: d(k, x) = d(x, k)
+        const T openK = I.open[k], closeK = I.close[k], servK = I.serv[k];
+        const int* seq = r.seq.data();
+        const T* dep = r.dep.data(); const T* slk = r.slk.data(); const T* leg = r.leg.data();
+        T dPrev = dk[lo ? seq[lo - 1] : 0];
+        for (int p = lo; p <= sz; p++) {
+            if (dep[p] > closeK) break;                  // dep tang dan theo vi tri: cac vi tri sau cung khong duoc
+            T dNext = dk[p < sz ? seq[p] : 0];
+            if (minShiftK <= slk[p]) {
+                T st = std::max(openK, dep[p] + dPrev);
+                if (st <= closeK) {
+                    T shift = st + servK + dNext - dep[p] - leg[p];
+                    if (shift <= slk[p] && (bp < 0 || shift < bestShift)) { bestShift = shift; bp = p; }
+                }
+            }
+            dPrev = dNext;
         }
         return bp;
     }
@@ -181,37 +232,64 @@ struct Memetic {
     }
 
     // ---------- chen tham lam (co nhieu) ----------
+    // Danh gia luoi: sau moi lan chen, cac gia tri cua tuyen vua doi chi duoc danh dau la cu; mot ung vien
+    // chi duoc tinh lai khi no dang dung dau. Chen them khach hau nhu chi lam tuyen chat hon, nen gia tri cu
+    // la can tren kha tot. Ket thuc khi moi cap (khach, tuyen) da duoc tinh lai va khong con chen duoc.
+    std::vector<int> iaU, iaPs;
+    std::vector<T> iaSh;
+    std::vector<double> iaRt;
+    std::vector<char> iaStale;
+
     void insertAll(Sol& s, double noise, int alpha) {
-        std::vector<int> U;
+        std::vector<int>& U = iaU;
+        U.clear();
         for (int k : cand) if (!s.vis[k]) U.push_back(k);
         size_t n = U.size();
-        std::vector<T> sh(n * m);
-        std::vector<int> ps(n * m);
-        for (size_t u = 0; u < n; u++)
-            for (int r = 0; r < m; r++) ps[u * m + r] = evalCached(s.R[r], r, U[u], sh[u * m + r]);
+        iaSh.resize(n * m); iaPs.resize(n * m); iaRt.resize(n * m); iaStale.assign(n * m, 0);
         const T minShift = SCALE / 100;
-        for (;;) {
-            double bestRatio = -1;
-            int bu = -1, br = -1;
-            for (size_t u = 0; u < n; u++) {
-                if (U[u] < 0) continue;
-                for (int r = 0; r < m; r++) {
-                    if (ps[u * m + r] < 0) continue;
-                    double ratio = pw[alpha][U[u]] / (double)std::max(sh[u * m + r], minShift);
-                    if (noise > 0) ratio *= 1.0 + noise * rng.u01();
-                    if (ratio > bestRatio) { bestRatio = ratio; bu = (int)u; br = r; }
-                }
+        auto ratioOf = [&](size_t u, size_t idx) {
+            if (iaPs[idx] < 0) return -1.0;
+            double ratio = pw[alpha][U[u]] / (double)std::max(iaSh[idx], minShift);
+            if (noise > 0) ratio *= 1.0 + noise * rng.u01();
+            return ratio;
+        };
+        for (size_t u = 0; u < n; u++)
+            for (int r = 0; r < m; r++) {
+                size_t idx = u * m + r;
+                iaPs[idx] = evalCached(s.R[r], r, U[u], iaSh[idx]);
+                iaRt[idx] = ratioOf(u, idx);
             }
-            if (bu < 0) return;
+        const double* rt = iaRt.data();
+        const size_t tot = n * m;
+        for (;;) {
+            // Tot nhat trong cac gia tri con moi, roi tinh lai moi gia tri cu co the vuot no.
+            double bestRatio = 0;
+            size_t bi = tot;
+            const char* stale = iaStale.data();
+            for (size_t x = 0; x < tot; x++) if (rt[x] > bestRatio && !stale[x]) { bestRatio = rt[x]; bi = x; }
+            for (size_t x = 0; x < tot; x++) {
+                if (!stale[x] || rt[x] <= bestRatio) continue;
+                iaStale[x] = 0;
+                iaPs[x] = evalCached(s.R[x % m], (int)(x % m), U[x / m], iaSh[x]);
+                iaRt[x] = ratioOf(x / m, x);
+                if (rt[x] > bestRatio) { bestRatio = rt[x]; bi = x; }
+            }
+            if (bi == tot) return;
+            size_t bu = bi / m;
+            int br = (int)(bi % m);
             int k = U[bu];
             Route& r = s.R[br];
-            r.seq.insert(r.seq.begin() + ps[bu * m + br], k);
+            r.seq.insert(r.seq.begin() + iaPs[bi], k);
             recompute(r);
             s.vis[k] = 1; s.profit += I.profit[k];
-            U[bu] = -1;
+            for (int q = 0; q < m; q++) iaRt[bu * m + q] = -1;
             // Chen them khach chi lam tuyen chat hon: vi tri da khong kha thi thi khong can tinh lai.
-            for (size_t u = 0; u < n; u++)
-                if (U[u] >= 0 && ps[u * m + br] >= 0) ps[u * m + br] = evalCached(r, br, U[u], sh[u * m + br]);
+            for (size_t u = 0; u < n; u++) {
+                size_t idx = u * m + br;
+                if (iaRt[idx] < 0) continue;
+                if (lazyInsert) iaStale[idx] = 1;
+                else { iaPs[idx] = evalCached(r, br, U[u], iaSh[idx]); iaRt[idx] = ratioOf(u, idx); }
+            }
         }
     }
 
@@ -225,21 +303,37 @@ struct Memetic {
                 int bestGain = 0, br = -1, bp = -1;
                 for (int ri = 0; ri < m; ri++) {
                     const Route& r = s.R[ri];
-                    int sz = (int)r.seq.size();
-                    for (int p = 0; p < sz; p++) {
-                        int gain = I.profit[k] - I.profit[r.seq[p]];
-                        if (gain <= bestGain) continue;
-                        int prev = p ? r.seq[p - 1] : 0;
-                        T dep = p ? r.start[p - 1] + I.serv[prev] : I.open[0];
-                        T st = std::max(I.open[k], dep + I.d(prev, k));
-                        if (st > I.close[k]) continue;
-                        if (p + 1 < sz) {
-                            T newArr = st + I.serv[k] + I.d(k, r.seq[p + 1]);
-                            T oldArr = r.start[p + 1] - r.wait[p + 1];
-                            if (newArr - oldArr > r.wait[p + 1] + r.maxShift[p + 1]) continue;
-                        } else if (st + I.serv[k] + I.d(k, 0) > I.tmax) continue;
-                        bestGain = gain; br = ri; bp = p;
+                    if (I.profit[k] <= r.minProfit) continue;
+                    size_t idx = (size_t)k * m + ri;
+                    if (rVer[idx] != r.ver) {
+                        int g = 0, gp = -1;
+                        int sz = (int)r.seq.size();
+                        const T* dk = &I.dist[(size_t)k * (I.n + 1)];
+                        const T openK = I.open[k], closeK = I.close[k], servK = I.serv[k];
+                        const int pk = I.profit[k];
+                        // Khach sau vi tri thay the (p+1) phai con bat dau duoc sau khi k xong.
+                        const T need = openK + servK;
+                        int lo = 0, hi = sz;
+                        while (lo < hi) {
+                            int mid = (lo + hi) >> 1;
+                            if (r.start[mid] + r.maxShift[mid] < need) lo = mid + 1; else hi = mid;
+                        }
+                        for (int p = lo > 0 ? lo - 1 : 0; p < sz; p++) {
+                            if (r.dep[p] > closeK) break;
+                            int gain = pk - I.profit[r.seq[p]];
+                            if (gain <= g) continue;
+                            T st = std::max(openK, r.dep[p] + dk[p ? r.seq[p - 1] : 0]);
+                            if (st > closeK) continue;
+                            if (p + 1 < sz) {
+                                T newArr = st + servK + dk[r.seq[p + 1]];
+                                T oldArr = r.start[p + 1] - r.wait[p + 1];
+                                if (newArr - oldArr > r.slk[p + 1]) continue;
+                            } else if (st + servK + dk[0] > I.tmax) continue;
+                            g = gain; gp = p;
+                        }
+                        rVer[idx] = r.ver; rGain[idx] = g; rPos[idx] = gp;
                     }
+                    if (rGain[idx] > bestGain) { bestGain = rGain[idx]; br = ri; bp = rPos[idx]; }
                 }
                 if (br < 0) continue;
                 Route& r = s.R[br];
@@ -254,30 +348,58 @@ struct Memetic {
     }
 
     // ---------- Or-opt va 2-opt trong tuyen (cua so vi tri), giam thoi diem ve depot ----------
+    // Thay doan vi tri [a, a+len) cua tuyen bang day seg; tra ve true neu kha thi va ve depot som hon.
+    // Chi mo phong doan bi doi, roi lan tiep den khi lich trinh trung lai lich cu (khi do khong cai thien).
+    bool segImproves(const Route& r, int a, const int* seg, int len) const {
+        int sz = (int)r.seq.size();
+        T t = r.dep[a];
+        int prev = a ? r.seq[a - 1] : 0;
+        for (int x = 0; x < len; x++) {
+            int c = seg[x];
+            t = std::max(I.open[c], t + I.d(prev, c));
+            if (t > I.close[c]) return false;
+            t += I.serv[c];
+            prev = c;
+        }
+        for (int q = a + len; q < sz; q++) {
+            int c = r.seq[q];
+            T st = std::max(I.open[c], t + I.d(prev, c));
+            if (st >= r.start[q]) return false;          // khong som hon: phan con lai khong the ve som hon
+            t = st + I.serv[c];
+            prev = c;
+        }
+        return t + I.d(prev, 0) < r.endArr;
+    }
+
     void durationLS(Sol& s, int ri) {
         const int W = 6;
         Route& r = s.R[ri];
+        if (r.lsDone) return;
+        int seg[W + 1];
         for (int guard = 0; guard < 60; guard++) {
             int sz = (int)r.seq.size();
             bool imp = false;
             for (int i = 0; i < sz && !imp; i++)
                 for (int j = std::max(0, i - W); j <= std::min(sz - 1, i + W) && !imp; j++) {
                     if (j == i) continue;
-                    buf = r.seq;
-                    int c = buf[i];
-                    buf.erase(buf.begin() + i);
-                    buf.insert(buf.begin() + j, c);
-                    T e = simEnd(buf);
-                    if (e >= 0 && e < r.endArr) { r.seq.swap(buf); recompute(r); imp = true; }
+                    int a = std::min(i, j), len = std::abs(i - j) + 1;
+                    if (j > i) { for (int x = 0; x < len - 1; x++) seg[x] = r.seq[i + 1 + x]; seg[len - 1] = r.seq[i]; }
+                    else { seg[0] = r.seq[i]; for (int x = 1; x < len; x++) seg[x] = r.seq[j + x - 1]; }
+                    if (segImproves(r, a, seg, len)) {
+                        std::copy(seg, seg + len, r.seq.begin() + a);
+                        recompute(r); imp = true;
+                    }
                 }
             for (int i = 0; i < sz && !imp; i++)
                 for (int j = i + 1; j <= std::min(sz - 1, i + W) && !imp; j++) {
-                    buf = r.seq;
-                    std::reverse(buf.begin() + i, buf.begin() + j + 1);
-                    T e = simEnd(buf);
-                    if (e >= 0 && e < r.endArr) { r.seq.swap(buf); recompute(r); imp = true; }
+                    int len = j - i + 1;
+                    for (int x = 0; x < len; x++) seg[x] = r.seq[j - x];
+                    if (segImproves(r, i, seg, len)) {
+                        std::copy(seg, seg + len, r.seq.begin() + i);
+                        recompute(r); imp = true;
+                    }
                 }
-            if (!imp) return;
+            if (!imp) { r.lsDone = true; return; }
         }
     }
 
@@ -288,6 +410,9 @@ struct Memetic {
             bool imp = false;
             for (int a = 0; a < m && !imp; a++) {
                 Route& A = s.R[a];
+                bool allDone = true;
+                for (int b = 0; b < m; b++) if (b != a && !memoHit(relMemo, A.ver, s.R[b].ver)) { allDone = false; break; }
+                if (allDone) continue;
                 for (int i = 0; i < (int)A.seq.size() && !imp; i++) {
                     int c = A.seq[i];
                     buf = A.seq;
@@ -299,6 +424,7 @@ struct Memetic {
                     for (int b = 0; b < m; b++) {
                         if (b == a) continue;
                         Route& B = s.R[b];
+                        if (memoHit(relMemo, A.ver, B.ver)) continue;
                         T shift;
                         int pos = evalInsert(B, c, shift);
                         if (pos < 0) continue;
@@ -313,7 +439,10 @@ struct Memetic {
                     }
                 }
             }
-            if (!imp) return;
+            if (!imp) {
+                for (int a = 0; a < m; a++) for (int b = 0; b < m; b++) if (a != b) memoPut(relMemo, s.R[a].ver, s.R[b].ver);
+                return;
+            }
         }
     }
 
@@ -335,6 +464,7 @@ struct Memetic {
                 for (int b = a + 1; b < m && !imp; b++) {
                     Route& A = s.R[a];
                     Route& B = s.R[b];
+                    if (memoHit(optMemo, A.ver, B.ver)) continue;
                     int sa = (int)A.seq.size(), sb = (int)B.seq.size();
                     for (int i = 0; i <= sa && !imp; i++)
                         for (int j = 0; j <= sb && !imp; j++) {
@@ -351,7 +481,10 @@ struct Memetic {
                             imp = true;
                         }
                 }
-            if (!imp) return;
+            if (!imp) {
+                for (int a = 0; a < m; a++) for (int b = a + 1; b < m; b++) memoPut(optMemo, s.R[a].ver, s.R[b].ver);
+                return;
+            }
         }
     }
 
@@ -373,6 +506,9 @@ struct Memetic {
         int total = (int)visited.size();
         if (!total) return;
         std::vector<char> rem(I.n + 1, 0);
+        bool big = rng.u01() < bigRuinProb;
+        double ruinFrac = big ? bigRuinFrac : this->ruinFrac;
+        double segFrac = big ? std::min(1.0, 2 * this->segFrac) : this->segFrac;
         int op = rng.below(10);
         if (op < 4) {                       // go mot doan lien tiep trong tuyen
             int forced;
@@ -597,46 +733,78 @@ struct Memetic {
         if (s.profit >= pop[worst].s.profit) pop[worst] = {s, sig};
     }
 
-    void run() {
-        long long gen = 0, lastBestGen = 0, lastBest = -1;
-        while ((int)pop.size() < popSize && !timeUp()) {
-            Sol s = educate(construct(), eduIters / 2);
+    std::vector<PoolRoute> poolAll;        // kho tuyen cua cac pha da ket thuc
+    int phases = 0;
+
+    void oneGeneration(long long gen) {
+        int a = rng.below((int)pop.size()), a2 = rng.below((int)pop.size());
+        if (pop[a2].s.profit > pop[a].s.profit) a = a2;
+        int b = rng.below((int)pop.size());
+        Sol child = pop.size() > 1 && b != a ? crossover(pop[a].s, pop[b].s) : pop[a].s;
+        improve(child);
+        child = educate(child, eduIters);
+        addToPool(child);
+        addToPop(child);
+        if (m >= 2 && gen % packEvery == 0 && !pool.empty() && !timeUp()) {
+            Sol s = pack();
+            insertAll(s, 0, 2);
+            improve(s);
+            if (s.profit > bestProfit) record(s);
+            s = educate(s, eduIters);
             addToPool(s);
-            size_t before = pop.size();
             addToPop(s);
-            if (pop.size() == before && ++gen > 4 * popSize) break;   // khong tao them duoc nghiem khac nhau
         }
-        gen = 0;
-        while (!timeUp() && !pop.empty()) {
-            gen++;
-            int a = rng.below((int)pop.size()), a2 = rng.below((int)pop.size());
-            if (pop[a2].s.profit > pop[a].s.profit) a = a2;
-            int b = rng.below((int)pop.size());
-            Sol child = pop.size() > 1 && b != a ? crossover(pop[a].s, pop[b].s) : pop[a].s;
-            improve(child);
-            child = educate(child, eduIters);
-            addToPool(child);
-            addToPop(child);
-            if (m >= 2 && gen % packEvery == 0 && !pool.empty() && !timeUp()) {
-                Sol s = pack();
-                insertAll(s, 0, 2);
-                improve(s);
-                if (s.profit > bestProfit) record(s);
-                s = educate(s, eduIters);
+    }
+
+    // Chay theo pha: moi pha la mot quan the moi, dung khi tri tre. Ca the tot nhat cua moi pha duoc luu lai;
+    // tu moc finalFrac, cac ca the nay va kho tuyen cua moi pha duoc gop vao quan the hien tai.
+    void run() {
+        const double finalStart = finalFrac * timeLimit, stagMin = stagMinFrac * timeLimit;
+        bool merged = false;
+        long long gen = 0;
+        std::vector<Sol> elites;
+        while (!timeUp()) {
+            phases++;
+            double phaseStart = elapsed(), phaseBestTime = phaseStart;
+            long long phaseBest = -1;
+            pop.clear();
+            for (int fails = 0; (int)pop.size() < popSize && !timeUp();) {
+                Sol s = educate(construct(), eduIters / 2);
                 addToPool(s);
+                size_t before = pop.size();
                 addToPop(s);
+                if (pop.size() == before && ++fails > 4 * popSize) break;   // khong tao them duoc nghiem khac nhau
             }
-            if (bestProfit > lastBest) { lastBest = bestProfit; lastBestGen = gen; }
-            else if (gen - lastBestGen >= restartGens) {
-                // Tri tre: giu ca the tot nhat, sinh lai phan con lai.
-                int bi = 0;
-                for (int i = 1; i < (int)pop.size(); i++) if (pop[i].s.profit > pop[bi].s.profit) bi = i;
-                Member keep = pop[bi];
-                pop.clear();
-                if (keepBest) pop.push_back(keep);
-                for (int tries = 0; (int)pop.size() < popSize && tries < 2 * popSize && !timeUp(); tries++)
-                    addToPop(educate(construct(), eduIters / 2));
-                lastBestGen = gen;
+            if (pop.empty()) break;
+            while (!timeUp()) {
+                double now = elapsed();
+                if (!merged && now >= finalStart) {
+                    merged = true;
+                    for (auto& e : elites) addToPop(e);
+                    for (auto& pr : poolAll) {
+                        u64 key = 0;
+                        for (int c : pr.seq) key ^= zob[c];
+                        if (poolKeys.insert(key).second) pool.push_back(std::move(pr));
+                    }
+                    poolAll.clear();
+                }
+                long long pb = -1;
+                for (auto& q : pop) pb = std::max(pb, q.s.profit);
+                if (pb > phaseBest) { phaseBest = pb; phaseBestTime = now; }
+                if (!merged && now - phaseBestTime > std::max(stagMin, stagAlpha * (phaseBestTime - phaseStart)) &&
+                    finalStart - now > stagMin)
+                    break;
+                oneGeneration(++gen);
+            }
+            if (timeUp()) break;
+            // Ket thuc pha: luu hai ca the tot nhat va kho tuyen.
+            std::sort(pop.begin(), pop.end(), [](const Member& x, const Member& y) { return x.s.profit > y.s.profit; });
+            for (size_t e = 0; e < pop.size() && e < 2; e++) elites.push_back(pop[e].s);
+            if (poolReset) {
+                std::sort(pool.begin(), pool.end(), [](const PoolRoute& x, const PoolRoute& y) { return x.profit > y.profit; });
+                if (pool.size() > 2000) pool.resize(2000);
+                for (auto& pr : pool) poolAll.push_back(std::move(pr));
+                pool.clear(); poolKeys.clear();
             }
         }
         generations = gen;
@@ -681,17 +849,22 @@ int main(int argc, char** argv) {
     if (const char* e = getenv("SEGFRAC")) M.segFrac = atof(e);
     if (const char* e = getenv("TEMP")) M.tempFactor = atof(e);
     if (const char* e = getenv("PACK")) M.packEvery = atoi(e);
-    if (const char* e = getenv("RESTART")) M.restartGens = atoi(e);
     if (const char* e = getenv("TWOOPT")) M.useTwoOptStar = atoi(e);
     if (const char* e = getenv("RICHPOOL")) M.richPool = atoi(e);
-    if (const char* e = getenv("KEEPBEST")) M.keepBest = atoi(e);
     if (const char* e = getenv("TIEPROB")) M.tieProb = atof(e);
+    if (const char* e = getenv("BIGP")) M.bigRuinProb = atof(e);
+    if (const char* e = getenv("BIGF")) M.bigRuinFrac = atof(e);
+    if (const char* e = getenv("FINALFRAC")) M.finalFrac = atof(e);
+    if (const char* e = getenv("STAGALPHA")) M.stagAlpha = atof(e);
+    if (const char* e = getenv("STAGMIN")) M.stagMinFrac = atof(e);
+    if (const char* e = getenv("POOLRESET")) M.poolReset = atoi(e);
+    if (const char* e = getenv("LAZY")) M.lazyInsert = atoi(e);
     M.t0 = t0; M.timeLimit = timeLimit; M.outPath = out; M.popSize = popSize; M.eduIters = eduIters;
     if (!logPath.empty()) { M.log.open(logPath); M.log << "time_s,profit\n"; }
     if (!out.empty()) { std::ofstream o(out); }          // luon co file nghiem (rong van hop le)
     M.run();
     if (out.empty()) fputs(formatSolution(M.best).c_str(), stdout);
-    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld total=%.2fs\n",
-            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.elapsed());
+    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld phases=%d total=%.2fs\n",
+            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.phases, M.elapsed());
     return 0;
 }

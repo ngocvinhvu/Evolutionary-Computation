@@ -43,18 +43,20 @@ Thuật toán là một **Memetic Algorithm**: giải thuật di truyền trạn
 trong đó mỗi cá thể con được cải thiện bằng một pha tìm kiếm lân cận trước khi vào quần thể.
 
 ```
-Khởi tạo quần thể P (8 cá thể) bằng chèn tham lam ngẫu nhiên + giáo dục
-lặp cho đến hết thời gian:
-    A ← chọn giải đấu nhị phân từ P;  B ← chọn ngẫu nhiên từ P
-    C ← LaiGhép(A, B)                    # theo tuyến hoặc cắt theo thời gian
-    C ← TìmKiếmCụcBộ(C)
-    C ← GiáoDục(C)                       # 400 vòng phá – dựng lại + mô phỏng luyện kim
-    đưa các tuyến của C vào kho tuyến
-    cập nhật P bằng C
-    mỗi 10 thế hệ (khi m ≥ 2):
-        S ← GhépTuyến(kho tuyến)         # chọn m tuyến rời nhau tốt nhất
-        S ← GiáoDục(TìmKiếmCụcBộ(S));  cập nhật P bằng S
-    nếu 60 thế hệ không cải thiện: giữ cá thể tốt nhất, sinh lại phần còn lại
+lặp cho đến hết thời gian:                       # mỗi vòng là một pha
+    Khởi tạo quần thể P mới (8 cá thể) bằng chèn tham lam ngẫu nhiên + giáo dục
+    lặp:
+        A ← chọn giải đấu nhị phân từ P;  B ← chọn ngẫu nhiên từ P
+        C ← LaiGhép(A, B)                    # theo tuyến hoặc cắt theo thời gian
+        C ← TìmKiếmCụcBộ(C)
+        C ← GiáoDục(C)                       # 400 vòng phá – dựng lại + mô phỏng luyện kim
+        đưa các tuyến của C vào kho tuyến
+        cập nhật P bằng C
+        mỗi 10 thế hệ (khi m ≥ 2):
+            S ← GhépTuyến(kho tuyến)         # chọn m tuyến rời nhau tốt nhất
+            S ← GiáoDục(TìmKiếmCụcBộ(S));  cập nhật P bằng S
+        nếu pha trì trệ: lưu 2 cá thể tốt nhất và kho tuyến của pha, sang pha mới
+        từ 75% thời gian: gộp cá thể tinh hoa và kho tuyến của mọi pha vào P, chạy đến hết giờ
 ```
 
 Ánh xạ với yêu cầu của đề:
@@ -118,6 +120,22 @@ còn khớp, kể cả giữa các vòng phá – dựng lại. Sau mỗi lần 
 đổi, và bỏ qua các khách vốn đã không chèn được vào tuyến đó. Trên `pr15` với 4 xe, cải tiến này
 tăng số vòng phá – dựng lại mỗi giây lên khoảng 5,6 lần.
 
+Các tối ưu tốc độ bổ sung (trên `pr20` với 4 xe, số vòng phá – dựng lại mỗi giây tăng thêm khoảng
+3 lần):
+
+- **Thu hẹp vùng dò vị trí chèn.** Thời điểm bắt đầu muộn nhất của các khách tăng dần dọc tuyến,
+  nên vị trí đầu tiên còn chèn được tìm bằng tìm nhị phân; vòng dò dừng khi xe rời khách trước
+  muộn hơn giờ đóng cửa của `k`.
+- **Loại sớm theo độ trễ.** Chèn `k` làm tuyến trễ ít nhất `s_k` trừ sai số do cắt khoảng cách.
+  Nếu giá trị này lớn hơn độ trễ cho phép lớn nhất của tuyến thì bỏ qua cả tuyến trong O(1).
+- **Đánh giá lười.** Sau mỗi lần chèn, các giá trị của tuyến vừa đổi chỉ bị đánh dấu là cũ. Một
+  ứng viên chỉ được tính lại khi giá trị cũ của nó còn cao hơn ứng viên tốt nhất hiện có. Bước chèn
+  vẫn chỉ kết thúc khi không còn khách nào chèn được.
+- **Đệm cho Replace và tìm kiếm cục bộ.** Kết quả Replace được đệm theo (khách, phiên bản tuyến).
+  Tuyến hoặc cặp tuyến đã được tìm kiếm cục bộ quét hết mà không cải thiện thì không quét lại
+  chừng nào nội dung chưa đổi.
+- **Or-opt và 2-opt chỉ mô phỏng đoạn bị đổi**, rồi dừng ngay khi lịch trình trùng lại lịch cũ.
+
 ## 5. Lai ghép
 
 Hai toán tử, chọn ngẫu nhiên với xác suất bằng nhau (khi `m = 1` chỉ dùng toán tử thứ hai).
@@ -147,13 +165,16 @@ vòng (tham số `--edu`):
    | Gỡ ngẫu nhiên | 30% | Gỡ ngẫu nhiên từ 1 đến 10% số khách đang phục vụ. |
    | Gỡ theo vùng | 30% | Chọn một khách hạt giống, gỡ các khách đang phục vụ gần nó nhất (cùng số lượng như trên). |
 
+   Trong 10% số vòng, mức phá được nâng lên để thoát cực trị địa phương: gỡ tới 30% số khách
+   đang phục vụ, hoặc đoạn dài tới 1/2 tuyến.
+
 2. **Dựng lại.** Chèn tham lam ngẫu nhiên hóa như mục 4, với `α` ngẫu nhiên trong {1, 2, 3};
    nhiễu 0,2 trong 3/4 số lần và 1,0 trong 1/4 số lần.
 3. **Replace**, rồi chèn lại nếu Replace có thay đổi (mục 7).
 4. Nếu nghiệm mới không kém nghiệm hiện tại, chạy **tìm kiếm cục bộ đầy đủ** (mục 7).
 5. **Chấp nhận theo mô phỏng luyện kim.** Với `Δ = lợi ích mới − lợi ích hiện tại`: chấp nhận
    nếu `Δ ≥ 0`, ngược lại chấp nhận với xác suất `exp(Δ / T)`. Nhiệt độ giảm tuyến tính từ
-   `T₀ = 0,3 × (lợi ích trung bình của một khách)` về 0 trong suốt pha giáo dục.
+   `T₀ = 1,0 × (lợi ích trung bình của một khách)` về 0 trong suốt pha giáo dục.
 
 Pha giáo dục trả về nghiệm tốt nhất nó gặp, không phải nghiệm cuối cùng.
 
@@ -198,8 +219,14 @@ kết hợp các tuyến tốt tìm thấy ở những thời điểm và cá th
 - **Không trùng lặp:** mỗi nghiệm có một chữ ký là XOR các số ngẫu nhiên 64-bit gắn với từng
   khách được phục vụ. Cá thể có cùng tập khách với một cá thể đã có sẽ bị loại.
 - **Thay thế:** cá thể mới thay cá thể kém nhất nếu không kém hơn nó.
-- **Khởi động lại:** sau 60 thế hệ không cải thiện nghiệm tốt nhất, giữ lại cá thể tốt nhất và
-  sinh mới phần còn lại.
+- **Chạy theo pha:** mỗi pha bắt đầu bằng một quần thể hoàn toàn mới và một kho tuyến riêng. Pha
+  dừng khi thời gian không cải thiện vượt quá `max(4% giới hạn thời gian, thời gian pha đã cần để
+  đạt nghiệm tốt nhất của nó)`. Khi đó 2 cá thể tốt nhất và 2000 tuyến lợi ích cao nhất của pha
+  được lưu lại. Cá thể tốt nhất không được giữ trong quần thể mới, để pha sau không bị kéo về vùng
+  cũ.
+- **Pha gộp:** từ 75% giới hạn thời gian, các cá thể đã lưu và kho tuyến của mọi pha được đưa vào
+  quần thể đang chạy; từ đó không khởi động lại nữa. Bước ghép tuyến lúc này kết hợp được các
+  tuyến tìm thấy ở những pha độc lập với nhau.
 
 ## 10. Bảo đảm nghiệm hợp lệ
 
@@ -264,14 +291,15 @@ hợp lệ theo quy ước KU Leuven.
 
 | | Cordeau (37 cặp) | Solomon (20 cặp) |
 |---|---|---|
-| Nghiệm tốt nhất vượt BKS | 4 | 4 |
-| Nghiệm tốt nhất bằng BKS | 14 | 8 |
-| Nghiệm tốt nhất kém BKS | 19 | 8 |
-| Kém trung bình (nghiệm tốt nhất) | 0,17% | 0,05% |
-| Kém trung bình (trung bình 5 seed) | 0,54% | 0,20% |
-| Kém nhiều nhất (trung bình 5 seed) | 1,71% (pr20, m=3) | 0,67% (r205, m=2) |
-| Điểm theo công thức của đề, trên 5 seed | 99,46 | 99,79 |
-| Nghiệm hợp lệ khi tính khoảng cách chính xác | 155/185 | 20/100 |
+| Nghiệm tốt nhất vượt BKS | 6 | 0 |
+| Nghiệm tốt nhất bằng BKS | 16 | 12 |
+| Nghiệm tốt nhất kém BKS | 15 | 8 |
+| Số lần chạy đạt hoặc vượt BKS | 57/185 | 36/100 |
+| Kém trung bình (nghiệm tốt nhất) | 0,05% | 0,04% |
+| Kém trung bình (trung bình 5 seed) | 0,23% | 0,13% |
+| Kém nhiều nhất (trung bình 5 seed) | 0,67% (pr15, m=4) | 0,47% (r201, m=3) |
+| Điểm theo công thức của đề, trên 5 seed | 99,76 | 99,87 |
+| Nghiệm hợp lệ khi tính khoảng cách chính xác | 155/185 | 18/100 |
 
 Điểm theo công thức của đề là trung bình của min(100, 100 × lợi ích / BKS) trên mọi lần chạy.
 
@@ -279,36 +307,54 @@ Các cặp có nghiệm vượt BKS:
 
 | Cặp | BKS | Tốt nhất | Số seed vượt | Hợp lệ khi tính khoảng cách chính xác |
 |---|---|---|---|---|
-| pr13, m=4 | 1392 | 1396 | 2/5 | Có |
+| pr20, m=4 | 2115 | 2131 | 2/5 | Có |
+| pr10, m=4 | 1965 | 1968 | 2/5 | Có |
 | pr14, m=4 | 1688 | 1691 | 2/5 | Có |
-| pr20, m=4 | 2115 | 2117 | 1/5 | Có |
-| pr19, m=2 | 1041 | 1042 | 1/5 | Có |
-| r202, m=2 | 1353 | 1356 | 3/5 | Không |
-| r209, m=2 | 1423 | 1426 | 1/5 | Không |
-| rc202, m=2 | 1523 | 1524 | 1/5 | Không |
-| rc207, m=2 | 1609 | 1610 | 1/5 | Không |
+| pr13, m=4 | 1392 | 1394 | 2/5 | Có |
+| pr08, m=4 | 1392 | 1393 | 1/5 | Có |
+| pr14, m=3 | 1375 | 1376 | 1/5 | Có |
 
 Amarouche và cộng sự dùng đúng quy ước của solver này: khoảng cách Euclid được cắt xuống còn 1 chữ
 số thập phân với Solomon và 2 chữ số với Cordeau (mục 5.1 của bài báo: "rounded down to the first
-decimal for Solomon's instances and to the second decimal for Cordeau's instances"). Vì vậy cả 8 cặp
-trên đều so sánh được trực tiếp với BKS 2020. Bốn cặp Cordeau còn hợp lệ cả khi tính khoảng cách
+decimal for Solomon's instances and to the second decimal for Cordeau's instances"). Vì vậy các giá
+trị trên so sánh được trực tiếp với BKS 2020; sáu nghiệm này còn hợp lệ cả khi tính khoảng cách
 chính xác. Chưa đối chiếu với tài liệu sau 2020, nên chưa nhận các giá trị này là kỷ lục mới.
 
 BKS trong Bảng 8 là giá trị tốt nhất MS-ILS tìm được qua toàn bộ thực nghiệm của bài báo, kể cả các
 lần tinh chỉnh tham số và cấu hình chạy chậm, không phải kết quả của một lần chạy thông thường.
-
-Độ ổn định còn kém trên Cordeau với m = 3 và 4: ví dụ pr20, m=3 cho từ 1676 đến 1711 tùy seed,
-và pr04, m=4 cho từ 1556 đến 1595. Một số cặp chưa seed nào đạt BKS, kém nhiều nhất là pr15, m=4
-(1,10%), pr19, m=4 (1,07%) và pr18, m=4 (0,90%).
+Để tham khảo, Bảng 3 của bài báo ghi MS-ILS kém BKS trung bình 0,18%–0,85% trên pr01–pr10 và
+0,94%–1,29% trên pr11–pr20 (5 lần chạy, 13–59 giây trên Xeon X7542). Hai con số không so sánh trực
+tiếp được: của họ tính trên toàn bộ nhóm instance, của solver này tính trên 57 cặp khó nhất và
+trên máy khác.
 
 Solver dừng theo thời gian thực, nên cùng một seed có thể cho kết quả khác nhau giữa các lần chạy,
 tùy máy đang tải đến đâu.
 
-Kết quả đầy đủ: `results/bench_memetic_vs_amarouche2020_5seeds.csv`, nghiệm ở
-`results/solutions/bench_memetic_vs_amarouche2020_5seeds/`. Lần chạy 1 seed trước đó ở
-`results/bench_memetic_vs_amarouche2020.csv`. Bảng BKS 2017 của Gunawan và cộng sự ở
-`data/bks_gunawan2017.csv`; cả 30 cặp có trong cả hai bảng đều được Amarouche và cộng sự nâng lên,
-nên bảng 2017 không còn dùng làm mốc so sánh.
+Kết quả đầy đủ: `results/bench_memetic_v2_vs_amarouche2020_5seeds.csv`, nghiệm ở
+`results/solutions/bench_memetic_v2_vs_amarouche2020_5seeds/`.
+
+### Đóng góp của từng cải tiến
+
+Phiên bản trước (không có các tối ưu tốc độ bổ sung ở mục 4, không chạy theo pha, `T₀ = 0,3`) trên
+cùng 57 cặp và cùng điều kiện: kém BKS trung bình 0,54% (Cordeau) và 0,20% (Solomon), điểm 99,46 và
+99,79 (`results/bench_memetic_vs_amarouche2020_5seeds.csv`). Phiên bản đó có 4 cặp Solomon vượt BKS
+(r202, r209, rc202, rc207 với m=2; nghiệm ở `results/solutions/bench_memetic_vs_amarouche2020_5seeds/`)
+mà phiên bản hiện tại chỉ đạt bằng hoặc kém 1–2 đơn vị.
+
+Đo từng bước trên 16 cặp khó nhất, 30 giây mỗi lần chạy:
+
+| Phiên bản | Số seed | Kém BKS trung bình |
+|---|---|---|
+| Trước khi cải tiến | 3 | 1,01% |
+| + tối ưu tốc độ (khoảng 3 lần số vòng lặp) | 3 | 0,88% |
+| + chạy theo pha, pha gộp, phá mạnh 10% số vòng | 3 | 0,61% |
+| (như trên) | 5 | 0,66% |
+| + đánh giá lười khi chèn | 5 | 0,54% |
+| + nhiệt độ đầu `T₀` từ 0,3 lên 1,0 | 5 | 0,41% |
+
+Các thử nghiệm không cải thiện: `T₀` = 1,5; 2; 3 (0,53%; 0,66%; 0,74%), 800 vòng giáo dục (0,62%),
+bỏ pha gộp, dùng chung kho tuyến giữa các pha, bỏ phá mạnh (chênh lệch trong mức nhiễu giữa các
+seed).
 
 ## 13. Build và chạy
 
@@ -391,8 +437,11 @@ Ngoài ra:
 ## 15. Hạn chế và việc còn lại
 
 - Mới so với BKS của 57 cặp (2020) và 50 cặp (2017); chưa có bảng BKS đầy đủ cho cả benchmark.
-- Trên một số instance Cordeau, thuật toán tìm được nghiệm tốt sớm rồi không cải thiện thêm đến hết giờ.
-- Độ ổn định giữa các seed còn kém trên Cordeau với m = 3, 4 (trung bình 5 seed kém BKS tới 1,71%).
+- Trên Cordeau với m = 3, 4, trung bình 5 seed còn kém BKS tới 0,67%; trên các instance lớn nhất
+  mỗi lần chạy chỉ kịp 1–2 pha.
+- Chưa chạy lại toàn bộ 304 cặp của benchmark chuẩn, nên chưa có so sánh theo từng nhóm instance
+  với Bảng 3 của Amarouche và cộng sự (2020).
+- Chưa có không gian giant tour và thủ tục split như MS-ILS.
 - Solver dừng theo thời gian thực nên kết quả không lặp lại đúng được với cùng seed.
 - Các nghiệm Solomon vượt BKS chỉ hợp lệ khi cắt khoảng cách còn 1 chữ số thập phân. Đây là quy ước
   của benchmark và của Amarouche và cộng sự (2020); bộ chấm của đề có thể dùng quy ước khác.
