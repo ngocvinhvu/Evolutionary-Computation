@@ -7,6 +7,7 @@ Repo gồm:
 
 - `bin/memetic`: solver chính (thuật toán Memetic).
 - `bin/ils`: baseline Iterated Local Search để so sánh.
+- `bin/msils`: bản cài lại MS-ILS của Amarouche và cộng sự (2020), dùng làm đối chứng.
 - `bin/checker`: bộ kiểm tra nghiệm độc lập.
 
 ## Mục lục
@@ -170,11 +171,13 @@ vòng (tham số `--edu`):
 
 2. **Dựng lại.** Chèn tham lam ngẫu nhiên hóa như mục 4, với `α` ngẫu nhiên trong {1, 2, 3};
    nhiễu 0,2 trong 3/4 số lần và 1,0 trong 1/4 số lần.
-3. **Replace**, rồi chèn lại nếu Replace có thay đổi (mục 7).
+3. **Replace**, rồi chèn lại nếu Replace có thay đổi (mục 7). Bước này chỉ chạy khi nghiệm mới kém
+   nghiệm hiện tại không quá hai lần lợi ích trung bình của một khách.
 4. Nếu nghiệm mới không kém nghiệm hiện tại, chạy **tìm kiếm cục bộ đầy đủ** (mục 7).
 5. **Chấp nhận theo mô phỏng luyện kim.** Với `Δ = lợi ích mới − lợi ích hiện tại`: chấp nhận
    nếu `Δ ≥ 0`, ngược lại chấp nhận với xác suất `exp(Δ / T)`. Nhiệt độ giảm tuyến tính từ
-   `T₀ = 1,0 × (lợi ích trung bình của một khách)` về 0 trong suốt pha giáo dục.
+   `T₀ = c × (lợi ích trung bình của một khách)` về 0 trong suốt pha giáo dục. Hệ số `c` đặt theo số khách `n` của instance:
+   0,3 khi `n ≤ 100`, tăng đều đến 1,0 khi `n ≥ 200`.
 
 Pha giáo dục trả về nghiệm tốt nhất nó gặp, không phải nghiệm cuối cùng.
 
@@ -193,6 +196,20 @@ Thủ tục tìm kiếm cục bộ lặp tối đa 3 vòng các bước dưới 
 
 Bốn toán tử đầu không trực tiếp tăng lợi ích: chúng giải phóng thời gian trên tuyến để Insert và
 Replace có chỗ đưa thêm khách vào.
+
+### Quy hoạch động trên một tuyến
+
+Mỗi khi pha giáo dục tìm được nghiệm tốt nhất mới, từng tuyến được tối ưu lại bằng quy hoạch động:
+
+1. Chọn tối đa 16 khách chưa phục vụ có tỉ số (đường vòng + thời gian phục vụ) / lợi ích nhỏ nhất,
+   đặt mỗi khách vào khe của tuyến có đường vòng nhỏ nhất. Kết quả là một dãy gồm khách của tuyến xen
+   với các ứng viên.
+2. Tìm dãy con có lợi ích lớn nhất mà vẫn khả thi. Mỗi khách giữ một tập nhãn (thời điểm rời khách,
+   lợi ích), lọc Pareto: nhãn rời muộn hơn mà lợi ích không cao hơn bị loại.
+3. Nhận kết quả nếu lợi ích tăng, hoặc bằng mà về depot sớm hơn.
+
+Một lần gọi có thể bỏ vài khách và thêm vài khách khác cùng lúc, điều mà phá – dựng lại tham lam ít
+khi làm được.
 
 ## 8. Kho tuyến và ghép tuyến
 
@@ -252,6 +269,31 @@ kết hợp các tuyến tốt tìm thấy ở những thời điểm và cá th
 Khác bản gốc: vị trí bắt đầu gỡ là ngẫu nhiên theo seed, và thuật toán chạy tiếp đến hết giờ
 thay vì dừng.
 
+### MS-ILS cài lại
+
+`bin/msils` (`src/msils.cpp`) cài lại MS-ILS theo mô tả trong Amarouche và cộng sự (2020). Đây không
+phải mã nguồn của tác giả (bài báo không công bố mã). Các thành phần theo đúng bài báo:
+
+- chèn tốt nhất (BIA) theo `shift / p^α`, `α ∈ [1,8; 2,8]`, kiểm tra khả thi O(1);
+- khởi tạo bộ nhớ bằng gỡ đoạn song song rồi chèn lại, dừng sau 1000 vòng không cải thiện;
+- bộ nhớ thích nghi `80 × m` tuyến, gắn nhãn (lợi ích, thời lượng) của nghiệm chứa tuyến;
+- dựng giant tour từ bộ nhớ bằng roulette, split tối ưu bằng quy hoạch động trên các tuyến bão hòa;
+- vòng ILS 4 lần: xoay vòng giant tour, split, tìm kiếm cục bộ, cập nhật bộ nhớ;
+- tìm kiếm cục bộ chọn ngẫu nhiên trong 7 lân cận: shift và swap trên giant tour (đánh giá bằng
+  split tham lam), Or-opt, 2-opt*, gỡ – chèn lại ngẫu nhiên, tuần tự và song song;
+- dừng khi `2 × n / m` vòng liên tiếp không thêm được tuyến mới vào bộ nhớ.
+
+Những chỗ bài báo không nói rõ và bản cài này tự chọn (đánh dấu `GIA DINH` trong mã):
+
+- `α` được rút ngẫu nhiên ở mỗi lần gọi BIA;
+- tuyến trùng lặp không được thêm lại vào bộ nhớ; khi bộ nhớ đầy, tuyến mới chỉ vào nếu nhãn tốt
+  hơn hẳn tuyến yếu nhất;
+- shift và swap thử mọi vị trí đích cho một khách chọn ngẫu nhiên, nhận nước đi cải thiện đầu tiên;
+- trọng số roulette là lợi ích của nghiệm chứa tuyến.
+
+Với `--stop restart`, khi đạt tiêu chí dừng thuật toán chạy lại từ đầu và giữ nghiệm tốt nhất cho
+đến hết giờ, để dùng hết quỹ thời gian như Memetic.
+
 ## 12. Kết quả thực nghiệm
 
 Cấu hình: 12 instance × `m` ∈ {1, 2, 3, 4} = 48 lần chạy, 55 giây mỗi lần, seed 42, chạy 6 tiến
@@ -291,15 +333,15 @@ hợp lệ theo quy ước KU Leuven.
 
 | | Cordeau (37 cặp) | Solomon (20 cặp) |
 |---|---|---|
-| Nghiệm tốt nhất vượt BKS | 6 | 0 |
-| Nghiệm tốt nhất bằng BKS | 16 | 12 |
-| Nghiệm tốt nhất kém BKS | 15 | 8 |
-| Số lần chạy đạt hoặc vượt BKS | 57/185 | 36/100 |
-| Kém trung bình (nghiệm tốt nhất) | 0,05% | 0,04% |
-| Kém trung bình (trung bình 5 seed) | 0,23% | 0,13% |
-| Kém nhiều nhất (trung bình 5 seed) | 0,67% (pr15, m=4) | 0,47% (r201, m=3) |
-| Điểm theo công thức của đề, trên 5 seed | 99,76 | 99,87 |
-| Nghiệm hợp lệ khi tính khoảng cách chính xác | 155/185 | 18/100 |
+| Nghiệm tốt nhất vượt BKS | 10 | 7 |
+| Nghiệm tốt nhất bằng BKS | 15 | 10 |
+| Nghiệm tốt nhất kém BKS | 12 | 3 |
+| Số lần chạy đạt hoặc vượt BKS | 80/185 | 54/100 |
+| Kém trung bình (nghiệm tốt nhất) | 0,00% | −0,03% |
+| Kém trung bình (trung bình 5 seed) | 0,16% | 0,08% |
+| Kém nhiều nhất (trung bình 5 seed) | 0,70% (pr15, m=4) | 0,30% (r201, m=3) |
+| Điểm theo công thức của đề, trên 5 seed | 99,83 | 99,91 |
+| Nghiệm hợp lệ khi tính khoảng cách chính xác | 159/185 | 17/100 |
 
 Điểm theo công thức của đề là trung bình của min(100, 100 × lợi ích / BKS) trên mọi lần chạy.
 
@@ -307,18 +349,33 @@ Các cặp có nghiệm vượt BKS:
 
 | Cặp | BKS | Tốt nhất | Số seed vượt | Hợp lệ khi tính khoảng cách chính xác |
 |---|---|---|---|---|
-| pr20, m=4 | 2115 | 2131 | 2/5 | Có |
+| pr14, m=4 | 1688 | 1695 | 2/5 | Có |
+| pr20, m=4 | 2115 | 2122 | 1/5 | Không |
+| pr13, m=4 | 1392 | 1397 | 4/5 | Có |
+| pr19, m=4 | 1780 | 1785 | 2/5 | Có |
 | pr10, m=4 | 1965 | 1968 | 2/5 | Có |
-| pr14, m=4 | 1688 | 1691 | 2/5 | Có |
-| pr13, m=4 | 1392 | 1394 | 2/5 | Có |
 | pr08, m=4 | 1392 | 1393 | 1/5 | Có |
-| pr14, m=3 | 1375 | 1376 | 1/5 | Có |
+| pr19, m=3 | 1428 | 1430 | 2/5 | Không |
+| pr14, m=3 | 1375 | 1376 | 3/5 | Có |
+| pr10, m=3 | 1582 | 1583 | 1/5 | Có |
+| pr19, m=2 | 1041 | 1042 | 1/5 | Có |
+| r202, m=2 | 1353 | 1356 | 3/5 | Không |
+| r209, m=2 | 1423 | 1425 | 1/5 | Không |
+| r210, m=2 | 1438 | 1440 | 1/5 | Không |
+| rc207, m=2 | 1609 | 1611 | 2/5 | Không |
+| r203, m=2 | 1431 | 1432 | 2/5 | Không |
+| r205, m=2 | 1402 | 1403 | 1/5 | Không |
+| rc202, m=2 | 1523 | 1524 | 1/5 | Không |
+
+Mười lăm cặp còn kém BKS ở nghiệm tốt nhất, từ 1 đến 7 đơn vị; 12 trong số đó là Cordeau. Lần đo
+trước (`results/bench_memetic_v3_vs_amarouche2020_5seeds.csv`) từng đạt 2131 cho pr20 m=4.
 
 Amarouche và cộng sự dùng đúng quy ước của solver này: khoảng cách Euclid được cắt xuống còn 1 chữ
 số thập phân với Solomon và 2 chữ số với Cordeau (mục 5.1 của bài báo: "rounded down to the first
 decimal for Solomon's instances and to the second decimal for Cordeau's instances"). Vì vậy các giá
-trị trên so sánh được trực tiếp với BKS 2020; sáu nghiệm này còn hợp lệ cả khi tính khoảng cách
-chính xác. Chưa đối chiếu với tài liệu sau 2020, nên chưa nhận các giá trị này là kỷ lục mới.
+trị trên so sánh được trực tiếp với BKS 2020. Đã rà các bài trích dẫn bài báo này trên Semantic
+Scholar (17 bài) và không thấy bài nào công bố giá trị cao hơn trên benchmark chuẩn; việc rà chỉ dựa
+trên tóm tắt, nên chưa nhận các giá trị này là kỷ lục mới. Chưa đối chiếu với tài liệu sau 2020, nên chưa nhận các giá trị này là kỷ lục mới.
 
 BKS trong Bảng 8 là giá trị tốt nhất MS-ILS tìm được qua toàn bộ thực nghiệm của bài báo, kể cả các
 lần tinh chỉnh tham số và cấu hình chạy chậm, không phải kết quả của một lần chạy thông thường.
@@ -330,16 +387,50 @@ trên máy khác.
 Solver dừng theo thời gian thực, nên cùng một seed có thể cho kết quả khác nhau giữa các lần chạy,
 tùy máy đang tải đến đâu.
 
-Kết quả đầy đủ: `results/bench_memetic_v2_vs_amarouche2020_5seeds.csv`, nghiệm ở
-`results/solutions/bench_memetic_v2_vs_amarouche2020_5seeds/`.
+Kết quả đầy đủ: `results/bench_memetic_v4_vs_amarouche2020_5seeds.csv`, nghiệm ở
+`results/solutions/bench_memetic_v4_vs_amarouche2020_5seeds/`.
+
+### So với MS-ILS cài lại
+
+`bin/msils --stop restart` chạy trên cùng 57 cặp, cùng 5 seed, cùng 55 giây và cùng 8 tiến trình
+song song; cả 285 nghiệm hợp lệ.
+
+| | Memetic | MS-ILS cài lại |
+|---|---|---|
+| Kém BKS trung bình (trung bình 5 seed), Cordeau | 0,16% | 1,23% |
+| Kém BKS trung bình (trung bình 5 seed), Solomon | 0,08% | 0,25% |
+| Kém BKS trung bình (nghiệm tốt nhất), Cordeau | 0,00% | 0,79% |
+| Kém BKS trung bình (nghiệm tốt nhất), Solomon | −0,03% | 0,09% |
+| Nghiệm tốt nhất vượt / bằng / kém BKS | 17 / 25 / 15 | 1 / 14 / 42 |
+| Số lần chạy đạt hoặc vượt BKS | 134/285 | 31/285 |
+| Kém nhiều nhất (trung bình 5 seed) | 0,70% (pr15, m=4) | 3,07% (pr20, m=4) |
+| Điểm theo công thức của đề, Cordeau | 99,83 | 98,77 |
+| Điểm theo công thức của đề, Solomon | 99,91 | 99,75 |
+
+So từng cặp theo trung bình 5 seed, Memetic tốt hơn ở 56 cặp và kém ở 1. Theo nghiệm tốt nhất,
+MS-ILS cài lại chỉ hơn ở r207 m=1 (1078 so với 1077).
+
+Giới hạn của phép so này:
+
+- Bản cài lại có thể yếu hơn bản gốc. Nó chậm hơn thời gian bài báo công bố (ví dụ r201 m=2 mất
+  46 giây mới đạt tiêu chí dừng, trong khi bài báo ghi trung bình 31 giây cho nhóm r200 m=2 trên
+  máy đời 2010), và không tái lập được các BKS Cordeau của Bảng 8.
+- Không kiểm chứng được bản cài lại với Bảng 3 của bài báo, vì thiếu bảng BKS đầy đủ của 304 cặp.
+- Ở 55 giây MS-ILS cài lại nhiều khả năng vẫn đang cải thiện (trung vị thời điểm tìm ra nghiệm
+  tốt nhất là 40 giây).
+- Cấu hình chậm của bài báo (`--iter-max 30 --iter-ils 10 --mem 100`) cho kết quả kém hơn cấu hình
+  mặc định trên 16 cặp khó ở 30 giây (1,85% so với 1,72%), nên phép so dùng cấu hình mặc định.
+
+Kết quả đầy đủ: `results/bench_msils_vs_amarouche2020_5seeds.csv`, nghiệm ở
+`results/solutions/bench_msils_vs_amarouche2020_5seeds/`.
 
 ### Đóng góp của từng cải tiến
 
-Phiên bản trước (không có các tối ưu tốc độ bổ sung ở mục 4, không chạy theo pha, `T₀ = 0,3`) trên
+Phiên bản đầu (không có các tối ưu tốc độ bổ sung ở mục 4, không chạy theo pha, `T₀ = 0,3`) trên
 cùng 57 cặp và cùng điều kiện: kém BKS trung bình 0,54% (Cordeau) và 0,20% (Solomon), điểm 99,46 và
 99,79 (`results/bench_memetic_vs_amarouche2020_5seeds.csv`). Phiên bản đó có 4 cặp Solomon vượt BKS
-(r202, r209, rc202, rc207 với m=2; nghiệm ở `results/solutions/bench_memetic_vs_amarouche2020_5seeds/`)
-mà phiên bản hiện tại chỉ đạt bằng hoặc kém 1–2 đơn vị.
+(r202, r209, rc202, rc207 với m=2); phiên bản hiện tại vượt lại ở r202, rc202, rc207 và đạt bằng BKS
+ở r209.
 
 Đo từng bước trên 16 cặp khó nhất, 30 giây mỗi lần chạy:
 
@@ -351,6 +442,38 @@ mà phiên bản hiện tại chỉ đạt bằng hoặc kém 1–2 đơn vị.
 | (như trên) | 5 | 0,66% |
 | + đánh giá lười khi chèn | 5 | 0,54% |
 | + nhiệt độ đầu `T₀` từ 0,3 lên 1,0 | 5 | 0,41% |
+
+Bước cuối, đặt hệ số nhiệt độ theo kích thước instance (mục 6), xuất phát từ quan sát là `T₀ = 1,0`
+tốt cho Cordeau lớn nhưng làm nhiều instance nhỏ kẹt ở cùng một giá trị. Đo trên hai nhóm 16 cặp,
+30 giây, 5 seed:
+
+| Hệ số nhiệt độ | Nhóm Cordeau lớn | Nhóm Solomon và Cordeau nhỏ |
+|---|---|---|
+| 1,0 cố định | 0,41% | 0,26% |
+| 0,3 cố định | 0,54% | 0,14% |
+| Luân phiên 1,0 và 0,3 theo pha | 0,42% | 0,21% |
+| Rút ngẫu nhiên 0,15; 0,4; 1,0 mỗi lần giáo dục | 0,46% | 0,14% |
+| Tự chọn mức nhiệt theo kết quả gần đây | 0,48% | 0,15% |
+| Theo kích thước instance (đang dùng) | 0,40% | 0,13% |
+
+Trên đủ 57 cặp ở 55 giây, thay đổi này đưa Solomon từ 0,13% xuống 0,07% và từ 12 lên 19 cặp đạt hoặc
+vượt BKS; Cordeau giữ nguyên 0,23% (kết quả trước đó: `results/bench_memetic_v2_vs_amarouche2020_5seeds.csv`).
+Quy tắc được chọn trên 32 cặp nằm trong chính 57 cặp này, nên có thể hơi lạc quan với instance khác.
+
+Sau đó thêm quy hoạch động trên tuyến (mục 7) và điều kiện chạy Replace trong vòng phá – dựng lại
+(mục 6). Trên hai nhóm 16 cặp, hai thay đổi này không cho khác biệt rõ: các lần đo lặp lại của cùng
+một cấu hình dao động khoảng ±0,07%. Trên đủ 57 cặp ở 55 giây thì khác biệt rõ ở Cordeau:
+
+| | Trước | Sau |
+|---|---|---|
+| Kém BKS trung bình (trung bình 5 seed), Cordeau | 0,23% | 0,16% |
+| Kém BKS trung bình (trung bình 5 seed), Solomon | 0,07% | 0,08% |
+| Cặp có nghiệm tốt nhất vượt BKS | 8 | 17 |
+| Số lần chạy đạt hoặc vượt BKS | 122/285 | 134/285 |
+
+So từng cặp theo trung bình 5 seed, bản sau tốt hơn ở 34 cặp và kém ở 12. Hai thay đổi được đo chung,
+chưa tách riêng đóng góp của từng cái. Trên Solomon, quy hoạch động tốn thời gian hơn vì tuyến dài,
+và số lần chạy đạt BKS giảm từ 65 xuống 54 trên 100.
 
 Các thử nghiệm không cải thiện: `T₀` = 1,5; 2; 3 (0,53%; 0,66%; 0,74%), 800 vòng giáo dục (0,62%),
 bỏ pha gộp, dùng chung kho tuyến giữa các pha, bỏ phá mạnh (chênh lệch trong mức nhiễu giữa các
@@ -369,6 +492,9 @@ bin/memetic <instance> -m <số xe> [--seed S] [--time giây] [--out file] [--lo
             [--decimals auto|exact|K] [--pop P] [--edu N]
 bin/ils     <instance> -m <số xe> [--seed S] [--time giây] [--out file] [--log file.csv]
             [--decimals auto|exact|K] [--no-improve N]
+bin/msils   <instance> -m <số xe> [--seed S] [--time giây] [--out file] [--log file.csv]
+            [--decimals auto|exact|K] [--stop paper|restart]
+            [--iter-max 2] [--iter-ils 4] [--mem 80] [--iter-init 1000]
 bin/checker <instance> <solution> -m <số xe> [--decimals auto|exact|K]
 ```
 
@@ -437,18 +563,19 @@ Ngoài ra:
 ## 15. Hạn chế và việc còn lại
 
 - Mới so với BKS của 57 cặp (2020) và 50 cặp (2017); chưa có bảng BKS đầy đủ cho cả benchmark.
-- Trên Cordeau với m = 3, 4, trung bình 5 seed còn kém BKS tới 0,67%; trên các instance lớn nhất
+- Trên Cordeau với m = 3, 4, trung bình 5 seed còn kém BKS tới 0,70%; trên các instance lớn nhất
   mỗi lần chạy chỉ kịp 1–2 pha.
 - Chưa chạy lại toàn bộ 304 cặp của benchmark chuẩn, nên chưa có so sánh theo từng nhóm instance
   với Bảng 3 của Amarouche và cộng sự (2020).
-- Chưa có không gian giant tour và thủ tục split như MS-ILS.
+- Memetic chưa có không gian giant tour và thủ tục split như MS-ILS; phép so với MS-ILS dựa trên
+  bản cài lại, không phải mã của tác giả.
 - Solver dừng theo thời gian thực nên kết quả không lặp lại đúng được với cùng seed.
 - Các nghiệm Solomon vượt BKS chỉ hợp lệ khi cắt khoảng cách còn 1 chữ số thập phân. Đây là quy ước
   của benchmark và của Amarouche và cộng sự (2020); bộ chấm của đề có thể dùng quy ước khác.
 - Tham số (kích thước quần thể, số vòng giáo dục, nhiệt độ, tần suất ghép tuyến) chưa được
   tinh chỉnh.
 - Chưa có ablation study cho từng thành phần và chưa vẽ biểu đồ hội tụ.
-- Chưa cài Swap giữa các tuyến và phép tách tối ưu (Split) trên giant tour.
+- Chưa cài Swap giữa các tuyến trong Memetic.
 
 ## 16. Tài liệu tham khảo
 

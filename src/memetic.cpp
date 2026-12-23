@@ -3,6 +3,8 @@
 //  - Lai ghep: theo tuyen (m >= 2) hoac cat theo thoi gian (ghep dau tuyen cua A voi duoi tuyen cua B).
 //  - Giao duc (education): LNS pha/dung lai voi tieu chi chap nhan mo phong luyen kim, kem
 //    tim kiem cuc bo: Replace, Or-opt/2-opt trong tuyen, Relocate giua cac tuyen.
+//  - Quy hoach dong tren tung tuyen khi co nghiem tot nhat moi: chon day con loi ich lon nhat tu khach
+//    cua tuyen xen voi cac khach chua phuc vu o gan.
 //  - Kho tuyen + ghep tuyen: chon m tuyen roi nhau co tong loi ich lon nhat bang nhanh can.
 //  - Chay theo pha: moi pha la mot quan the moi; khi tri tre thi luu ca the tot nhat va kho tuyen,
 //    roi bat dau pha moi. Cuoi cung gop ca the tinh hoa va kho tuyen cua moi pha.
@@ -70,13 +72,19 @@ struct Memetic {
 
     // tham so
     int popSize = 8, eduIters = 400, packEvery = 10;
-    double ruinFrac = 0.1, tempFactor = 1.0, segFrac = 0.25;
+    double ruinFrac = 0.1, segFrac = 0.25;
+    double tempFactor = 1.0;     // nhiet do dau = tempFactor * loi ich trung binh; dat theo kich thuoc instance trong ham khoi tao
     bool useTwoOptStar = true, richPool = true;
     double bigRuinProb = 0.1, bigRuinFrac = 0.3;   // thinh thoang pha manh de thoat cuc tri dia phuong
     double finalFrac = 0.75;     // tu moc nay (ti le thoi gian) gop cac ca the tinh hoa va kho tuyen cua moi pha
     double stagAlpha = 1.0, stagMinFrac = 0.04;    // pha dung khi khong cai thien lau hon max(min, alpha * thoi gian da can)
     bool lazyInsert = true;      // danh gia luoi trong insertAll
     bool poolReset = true;       // moi pha dung kho tuyen rieng
+    int replMode = 2;            // Replace trong vong LNS: 0 khong, 1 luon luon, 2 chi khi nghiem moi gan bang nghiem hien tai
+    long long replSlack = 0;
+    int dpMode = 1;              // 0: tat; 1: quy hoach dong tren tuyen khi co nghiem tot nhat moi; 2: them trong improve
+    int dpCand = 16, dpEvery = 8;
+    long long dpCalls = 0, dpHits = 0;
     double tieProb = 1.0;        // xac suat nhan nghiem cung loi ich nhung tong thoi gian dai hon
     double timeLimit = 55;
 
@@ -109,6 +117,9 @@ struct Memetic {
             }
         }
         if (!cand.empty()) avgProfit = sum / cand.size();
+        // Instance nho hop voi nhiet do thap, instance lon can nhiet do cao: 0,3 voi n <= 100, tang deu den 1,0 voi n >= 200.
+        replSlack = (long long)(2 * avgProfit);
+        tempFactor = std::min(1.0, std::max(0.3, 0.3 + 0.7 * (I.n - 100) / 100.0));
     }
 
     static size_t pairSlot(u64 a, u64 b) { return (size_t)(((a * 0x9E3779B97F4A7C15ULL) ^ (b * 0xC2B2AE3D27D4EB4FULL)) >> 50); }
@@ -488,9 +499,109 @@ struct Memetic {
         }
     }
 
+    // ---------- quy hoach dong tren mot tuyen ----------
+    // Tron cac khach chua phuc vu o gan vao day khach cua tuyen (moi khach dat vao khe co duong vong nho nhat),
+    // roi tim day con co loi ich lon nhat ma van kha thi. Nhan (thoi diem roi khach, loi ich) duoc loc Pareto.
+    // Mot lan goi co the bo vai khach va them vai khach khac cung luc, dieu ma pha - dung lai tham lam it khi lam duoc.
+    struct DpLabel { T t; int p, pn, pl; };
+    struct DpCand { double score; int k, gap; T key; };
+    std::vector<std::vector<DpLabel>> dpL;
+    std::vector<DpCand> dpC;
+    std::vector<int> dpNode;
+
+    bool routeDP(Sol& s, int ri) {
+        Route& r = s.R[ri];
+        int sz = (int)r.seq.size();
+        dpCalls++;
+        dpC.clear();
+        for (int k : cand) {
+            if (s.vis[k]) continue;
+            const T need = I.open[k] + I.serv[k];
+            int lo = 0, hi = sz;
+            while (lo < hi) {
+                int mid = (lo + hi) >> 1;
+                if (r.start[mid] + r.maxShift[mid] < need) lo = mid + 1; else hi = mid;
+            }
+            // Noi rong mot khe ve moi phia: quy hoach dong co the bo khach lan can.
+            int from = std::max(0, lo - 2), bg = -1;
+            T bestDet = 0;
+            const T* dk = &I.dist[(size_t)k * (I.n + 1)];
+            for (int g = from; g <= sz; g++) {
+                if (g >= 2 && r.dep[g - 2] > I.close[k]) break;
+                T det = dk[g ? r.seq[g - 1] : 0] + dk[g < sz ? r.seq[g] : 0] - r.leg[g];
+                if (bg < 0 || det < bestDet) { bestDet = det; bg = g; }
+            }
+            if (bg < 0) continue;
+            dpC.push_back({(double)(std::max<T>(bestDet, 0) + I.serv[k]) / (double)I.profit[k], k, bg, I.close[k]});
+        }
+        if (dpC.empty()) return false;
+        if ((int)dpC.size() > dpCand) {
+            std::nth_element(dpC.begin(), dpC.begin() + dpCand, dpC.end(), [](const DpCand& a, const DpCand& b) { return a.score < b.score; });
+            dpC.resize(dpCand);
+        }
+        std::sort(dpC.begin(), dpC.end(), [](const DpCand& a, const DpCand& b) { return a.gap != b.gap ? a.gap < b.gap : a.key < b.key; });
+        dpNode.clear();
+        size_t ci = 0;
+        for (int g = 0; g <= sz; g++) {
+            while (ci < dpC.size() && dpC[ci].gap == g) dpNode.push_back(dpC[ci++].k);
+            if (g < sz) dpNode.push_back(r.seq[g]);
+        }
+        int L = (int)dpNode.size();
+        if ((int)dpL.size() < L) dpL.resize(L);
+        for (int i = 0; i < L; i++) dpL[i].clear();
+        int bestP = -1, bn = -1, bl = -1;
+        T bestEnd = 0;
+        for (int i = 0; i < L; i++) {
+            int c = dpNode[i];
+            auto& Li = dpL[i];
+            T st = std::max(I.open[c], I.open[0] + I.d(0, c));
+            if (st <= I.close[c] && st + I.serv[c] + I.d(c, 0) <= I.tmax) Li.push_back({st + I.serv[c], I.profit[c], -1, -1});
+            if (Li.empty()) continue;
+            // Loc Pareto: sap theo thoi diem, chi giu nhan co loi ich tang.
+            std::sort(Li.begin(), Li.end(), [](const DpLabel& a, const DpLabel& b) { return a.t != b.t ? a.t < b.t : a.p > b.p; });
+            size_t w = 0;
+            int mp = -1;
+            for (size_t x = 0; x < Li.size(); x++) if (Li[x].p > mp) { mp = Li[x].p; Li[w++] = Li[x]; }
+            Li.resize(w);
+            const T* dc = &I.dist[(size_t)c * (I.n + 1)];
+            for (size_t x = 0; x < w; x++) {
+                T end = Li[x].t + dc[0];
+                if (Li[x].p > bestP || (Li[x].p == bestP && end < bestEnd)) { bestP = Li[x].p; bestEnd = end; bn = i; bl = (int)x; }
+            }
+            for (int j = i + 1; j < L; j++) {
+                int e = dpNode[j];
+                T de = dc[e], openE = I.open[e], closeE = I.close[e], tail = I.serv[e] + I.d(e, 0);
+                for (size_t x = 0; x < w; x++) {
+                    T st2 = std::max(openE, Li[x].t + de);
+                    if (st2 > closeE) break;                       // nhan sap theo thoi diem tang dan
+                    if (st2 + tail > I.tmax) break;
+                    dpL[j].push_back({st2 + I.serv[e], Li[x].p + I.profit[e], i, (int)x});
+                }
+            }
+        }
+        int cur = 0;
+        for (int c : r.seq) cur += I.profit[c];
+        if (bestP < cur || (bestP == cur && bestEnd >= r.endArr)) return false;
+        std::vector<int> ns;
+        for (int n = bn, l = bl; n >= 0;) {
+            ns.push_back(dpNode[n]);
+            const DpLabel& lab = dpL[n][l];
+            n = lab.pn; l = lab.pl;
+        }
+        std::reverse(ns.begin(), ns.end());
+        for (int c : r.seq) s.vis[c] = 0;
+        for (int c : ns) s.vis[c] = 1;
+        s.profit += bestP - cur;
+        r.seq.swap(ns);
+        fix(s, ri);
+        if (bestP > cur) dpHits++;
+        return true;
+    }
+
     void improve(Sol& s) {
         for (int round = 0; round < 3; round++) {
             long long before = s.profit;
+            if (dpMode >= 2 && rng.below(dpEvery) == 0) for (int r = 0; r < m; r++) routeDP(s, r);
             for (int r = 0; r < m; r++) durationLS(s, r);
             if (m > 1) { relocateInter(s); if (useTwoOptStar) twoOptStar(s); }
             insertAll(s, 0, 2);
@@ -573,7 +684,7 @@ struct Memetic {
             Sol nxt = cur;
             ruin(nxt);
             insertAll(nxt, rng.below(4) ? 0.2 : 1.0, 1 + rng.below(3));
-            if (replaceMove(nxt)) insertAll(nxt, 0, 2);
+            if (replMode == 1 || (replMode == 2 && nxt.profit + replSlack >= cur.profit)) { if (replaceMove(nxt)) insertAll(nxt, 0, 2); }
             if (nxt.profit >= cur.profit) improve(nxt);
             long long delta = nxt.profit - cur.profit;
             double temp = temp0 * (1.0 - (double)it / iters);
@@ -589,6 +700,11 @@ struct Memetic {
             if (accept) {
                 cur.R.swap(nxt.R); cur.vis.swap(nxt.vis); cur.profit = nxt.profit;
                 if (cur.profit > bestLocal.profit) {
+                    if (dpMode >= 1) {
+                        bool ch = false;
+                        for (int r = 0; r < m; r++) ch |= routeDP(cur, r);
+                        if (ch) { insertAll(cur, 0, 2); improve(cur); }
+                    }
                     bestLocal = cur;
                     if (richPool) addToPool(cur);
                     if (cur.profit > bestProfit) record(cur);
@@ -859,12 +975,16 @@ int main(int argc, char** argv) {
     if (const char* e = getenv("STAGMIN")) M.stagMinFrac = atof(e);
     if (const char* e = getenv("POOLRESET")) M.poolReset = atoi(e);
     if (const char* e = getenv("LAZY")) M.lazyInsert = atoi(e);
+    if (const char* e = getenv("REPL")) M.replMode = atoi(e);
+    if (const char* e = getenv("DPMODE")) M.dpMode = atoi(e);
+    if (const char* e = getenv("DPCAND")) M.dpCand = atoi(e);
+    if (const char* e = getenv("DPEVERY")) M.dpEvery = atoi(e);
     M.t0 = t0; M.timeLimit = timeLimit; M.outPath = out; M.popSize = popSize; M.eduIters = eduIters;
     if (!logPath.empty()) { M.log.open(logPath); M.log << "time_s,profit\n"; }
     if (!out.empty()) { std::ofstream o(out); }          // luon co file nghiem (rong van hop le)
     M.run();
     if (out.empty()) fputs(formatSolution(M.best).c_str(), stdout);
-    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld phases=%d total=%.2fs\n",
-            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.phases, M.elapsed());
+    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld phases=%d dp=%lld/%lld total=%.2fs\n",
+            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.phases, M.dpHits, M.dpCalls, M.elapsed());
     return 0;
 }
