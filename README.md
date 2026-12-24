@@ -199,17 +199,28 @@ Replace có chỗ đưa thêm khách vào.
 
 ### Quy hoạch động trên một tuyến
 
-Mỗi khi pha giáo dục tìm được nghiệm tốt nhất mới, từng tuyến được tối ưu lại bằng quy hoạch động:
+Từng tuyến được tối ưu lại bằng quy hoạch động mỗi khi pha giáo dục tìm được nghiệm tốt nhất mới, và
+với xác suất 1/8 ở đầu mỗi vòng tìm kiếm cục bộ:
 
 1. Chọn tối đa 16 khách chưa phục vụ có tỉ số (đường vòng + thời gian phục vụ) / lợi ích nhỏ nhất,
    đặt mỗi khách vào khe của tuyến có đường vòng nhỏ nhất. Kết quả là một dãy gồm khách của tuyến xen
    với các ứng viên.
 2. Tìm dãy con có lợi ích lớn nhất mà vẫn khả thi. Mỗi khách giữ một tập nhãn (thời điểm rời khách,
-   lợi ích), lọc Pareto: nhãn rời muộn hơn mà lợi ích không cao hơn bị loại.
+   lợi ích), lọc Pareto: nhãn rời muộn hơn mà lợi ích không cao hơn bị loại. Các tập nhãn luôn được
+   giữ ở dạng đã sắp xếp và được trộn vào nhau, và nhãn nào không còn khả năng đạt lợi ích hiện tại
+   của tuyến thì bị bỏ; kết quả vẫn là tối ưu chính xác cho dãy đã cho.
 3. Nhận kết quả nếu lợi ích tăng, hoặc bằng mà về depot sớm hơn.
 
 Một lần gọi có thể bỏ vài khách và thêm vài khách khác cùng lúc, điều mà phá – dựng lại tham lam ít
 khi làm được.
+
+### Lấy khách của tuyến khác
+
+Với xác suất 1/8 ở vòng đầu của tìm kiếm cục bộ (khi `m ≥ 2`), một tuyến chọn ngẫu nhiên chạy quy
+hoạch động với tập ứng viên gồm cả khách đang nằm ở tuyến khác (điểm xếp hạng của các khách này bị
+nhân đôi). Khách được chọn bị rút khỏi tuyến cũ; các tuyến còn lại được chèn lại và chạy quy hoạch
+động. Nước đi chỉ được nhận nếu tổng lợi ích tăng, nếu không thì hoàn tác. Trên instance mà nước đi
+thành công dưới 3% sau 200 lần thử, tần suất giảm còn 1/64.
 
 ## 8. Kho tuyến và ghép tuyến
 
@@ -333,15 +344,15 @@ hợp lệ theo quy ước KU Leuven.
 
 | | Cordeau (37 cặp) | Solomon (20 cặp) |
 |---|---|---|
-| Nghiệm tốt nhất vượt BKS | 10 | 7 |
-| Nghiệm tốt nhất bằng BKS | 15 | 10 |
-| Nghiệm tốt nhất kém BKS | 12 | 3 |
-| Số lần chạy đạt hoặc vượt BKS | 80/185 | 54/100 |
-| Kém trung bình (nghiệm tốt nhất) | 0,00% | −0,03% |
-| Kém trung bình (trung bình 5 seed) | 0,16% | 0,08% |
-| Kém nhiều nhất (trung bình 5 seed) | 0,70% (pr15, m=4) | 0,30% (r201, m=3) |
-| Điểm theo công thức của đề, trên 5 seed | 99,83 | 99,91 |
-| Nghiệm hợp lệ khi tính khoảng cách chính xác | 159/185 | 17/100 |
+| Nghiệm tốt nhất vượt BKS | 8 | 7 |
+| Nghiệm tốt nhất bằng BKS | 16 | 12 |
+| Nghiệm tốt nhất kém BKS | 13 | 1 |
+| Số lần chạy đạt hoặc vượt BKS | 89/185 | 60/100 |
+| Kém trung bình (nghiệm tốt nhất) | −0,01% | −0,04% |
+| Kém trung bình (trung bình 5 seed) | 0,08% | 0,04% |
+| Kém nhiều nhất (trung bình 5 seed) | 0,47% (pr15, m=4) | 0,20% (rc207, m=2) |
+| Điểm theo công thức của đề, trên 5 seed | 99,89 | 99,94 |
+| Nghiệm hợp lệ khi tính khoảng cách chính xác | 149/185 | 16/100 |
 
 Điểm theo công thức của đề là trung bình của min(100, 100 × lợi ích / BKS) trên mọi lần chạy.
 
@@ -349,26 +360,25 @@ Các cặp có nghiệm vượt BKS:
 
 | Cặp | BKS | Tốt nhất | Số seed vượt | Hợp lệ khi tính khoảng cách chính xác |
 |---|---|---|---|---|
-| pr14, m=4 | 1688 | 1695 | 2/5 | Có |
-| pr20, m=4 | 2115 | 2122 | 1/5 | Không |
-| pr13, m=4 | 1392 | 1397 | 4/5 | Có |
-| pr19, m=4 | 1780 | 1785 | 2/5 | Có |
-| pr10, m=4 | 1965 | 1968 | 2/5 | Có |
-| pr08, m=4 | 1392 | 1393 | 1/5 | Có |
-| pr19, m=3 | 1428 | 1430 | 2/5 | Không |
-| pr14, m=3 | 1375 | 1376 | 3/5 | Có |
-| pr10, m=3 | 1582 | 1583 | 1/5 | Có |
-| pr19, m=2 | 1041 | 1042 | 1/5 | Có |
-| r202, m=2 | 1353 | 1356 | 3/5 | Không |
-| r209, m=2 | 1423 | 1425 | 1/5 | Không |
-| r210, m=2 | 1438 | 1440 | 1/5 | Không |
-| rc207, m=2 | 1609 | 1611 | 2/5 | Không |
-| r203, m=2 | 1431 | 1432 | 2/5 | Không |
+| pr20, m=4 | 2115 | 2124 | 4/5 | Không |
+| pr14, m=4 | 1688 | 1695 | 5/5 | Không |
+| pr10, m=4 | 1965 | 1971 | 5/5 | Có |
+| pr13, m=4 | 1392 | 1396 | 4/5 | Có |
+| pr19, m=3 | 1428 | 1433 | 4/5 | Có |
+| pr10, m=3 | 1582 | 1585 | 2/5 | Không |
+| pr14, m=3 | 1375 | 1376 | 4/5 | Có |
+| pr13, m=2 | 845 | 846 | 2/5 | Có |
+| r202, m=2 | 1353 | 1357 | 4/5 | Không |
+| rc207, m=2 | 1609 | 1611 | 1/5 | Không |
+| rc208, m=2 | 1705 | 1707 | 1/5 | Không |
 | r205, m=2 | 1402 | 1403 | 1/5 | Không |
-| rc202, m=2 | 1523 | 1524 | 1/5 | Không |
+| r209, m=2 | 1423 | 1424 | 1/5 | Không |
+| r210, m=2 | 1438 | 1439 | 2/5 | Có |
+| rc202, m=2 | 1523 | 1524 | 2/5 | Không |
 
-Mười lăm cặp còn kém BKS ở nghiệm tốt nhất, từ 1 đến 7 đơn vị; 12 trong số đó là Cordeau. Lần đo
-trước (`results/bench_memetic_v3_vs_amarouche2020_5seeds.csv`) từng đạt 2131 cho pr20 m=4.
+Mười bốn cặp còn kém BKS ở nghiệm tốt nhất, từ 1 đến 5 đơn vị; 13 trong số đó là Cordeau. Các lần đo
+khác trong `results/` có nghiệm cao hơn cho vài cặp, ví dụ pr20 m=4 đạt 2135 và pr15 m=4 đạt 2098
+(BKS 2085).
 
 Amarouche và cộng sự dùng đúng quy ước của solver này: khoảng cách Euclid được cắt xuống còn 1 chữ
 số thập phân với Solomon và 2 chữ số với Cordeau (mục 5.1 của bài báo: "rounded down to the first
@@ -387,8 +397,8 @@ trên máy khác.
 Solver dừng theo thời gian thực, nên cùng một seed có thể cho kết quả khác nhau giữa các lần chạy,
 tùy máy đang tải đến đâu.
 
-Kết quả đầy đủ: `results/bench_memetic_v4_vs_amarouche2020_5seeds.csv`, nghiệm ở
-`results/solutions/bench_memetic_v4_vs_amarouche2020_5seeds/`.
+Kết quả đầy đủ: `results/bench_memetic_v6_vs_amarouche2020_5seeds.csv`, nghiệm ở
+`results/solutions/bench_memetic_v6_vs_amarouche2020_5seeds/`.
 
 ### So với MS-ILS cài lại
 
@@ -397,18 +407,18 @@ song song; cả 285 nghiệm hợp lệ.
 
 | | Memetic | MS-ILS cài lại |
 |---|---|---|
-| Kém BKS trung bình (trung bình 5 seed), Cordeau | 0,16% | 1,23% |
-| Kém BKS trung bình (trung bình 5 seed), Solomon | 0,08% | 0,25% |
-| Kém BKS trung bình (nghiệm tốt nhất), Cordeau | 0,00% | 0,79% |
-| Kém BKS trung bình (nghiệm tốt nhất), Solomon | −0,03% | 0,09% |
-| Nghiệm tốt nhất vượt / bằng / kém BKS | 17 / 25 / 15 | 1 / 14 / 42 |
-| Số lần chạy đạt hoặc vượt BKS | 134/285 | 31/285 |
-| Kém nhiều nhất (trung bình 5 seed) | 0,70% (pr15, m=4) | 3,07% (pr20, m=4) |
-| Điểm theo công thức của đề, Cordeau | 99,83 | 98,77 |
-| Điểm theo công thức của đề, Solomon | 99,91 | 99,75 |
+| Kém BKS trung bình (trung bình 5 seed), Cordeau | 0,08% | 1,23% |
+| Kém BKS trung bình (trung bình 5 seed), Solomon | 0,04% | 0,25% |
+| Kém BKS trung bình (nghiệm tốt nhất), Cordeau | −0,01% | 0,79% |
+| Kém BKS trung bình (nghiệm tốt nhất), Solomon | −0,04% | 0,09% |
+| Nghiệm tốt nhất vượt / bằng / kém BKS | 15 / 28 / 14 | 1 / 14 / 42 |
+| Số lần chạy đạt hoặc vượt BKS | 149/285 | 31/285 |
+| Kém nhiều nhất (trung bình 5 seed) | 0,47% (pr15, m=4) | 3,07% (pr20, m=4) |
+| Điểm theo công thức của đề, Cordeau | 99,89 | 98,77 |
+| Điểm theo công thức của đề, Solomon | 99,94 | 99,75 |
 
-So từng cặp theo trung bình 5 seed, Memetic tốt hơn ở 56 cặp và kém ở 1. Theo nghiệm tốt nhất,
-MS-ILS cài lại chỉ hơn ở r207 m=1 (1078 so với 1077).
+So từng cặp theo trung bình 5 seed, Memetic tốt hơn ở 55 cặp, bằng ở 1 và kém ở 1. Theo nghiệm tốt
+nhất, MS-ILS cài lại không hơn ở cặp nào.
 
 Giới hạn của phép so này:
 
@@ -474,6 +484,25 @@ một cấu hình dao động khoảng ±0,07%. Trên đủ 57 cặp ở 55 giâ
 So từng cặp theo trung bình 5 seed, bản sau tốt hơn ở 34 cặp và kém ở 12. Hai thay đổi được đo chung,
 chưa tách riêng đóng góp của từng cái. Trên Solomon, quy hoạch động tốn thời gian hơn vì tuyến dài,
 và số lần chạy đạt BKS giảm từ 65 xuống 54 trên 100.
+
+Ba vòng tiếp theo, mỗi vòng đo trên đủ 57 cặp × 5 seed × 55 giây:
+
+| Phiên bản | Cordeau | Solomon | Tất cả | Số lần chạy đạt hoặc vượt BKS | File kết quả |
+|---|---|---|---|---|---|
+| Trước ba vòng | 0,155% | 0,076% | 0,127% | 134/285 | `bench_memetic_v4_…` |
+| Vòng 1: lõi quy hoạch động nhanh hơn, gọi cả trong tìm kiếm cục bộ | 0,105% | 0,053% | 0,087% | 151/285 | `bench_memetic_v5_…` |
+| Vòng 2: lấy khách của tuyến khác (đang dùng) | 0,084% | 0,044% | 0,070% | 149/285 | `bench_memetic_v6_…` |
+| Vòng 3: phá mạnh ở 30% số vòng thay vì 10% (không giữ) | 0,092% | 0,032% | 0,071% | 161/285 | `bench_memetic_v7_…` |
+
+Các cột phần trăm là mức kém BKS trung bình trên 5 seed. Vòng 1 là cải thiện rõ nhất. Vòng 2 chỉ hơn
+vòng 1 ở 27 cặp và kém ở 20, nên bằng chứng yếu. Vòng 3 không đổi mức trung bình chung nên mặc định
+vẫn là 10%; chạy lại cấu hình đó bằng biến môi trường `BIGP=0.3`.
+
+Những gì đã thử trong ba vòng mà không có tác dụng: cắt tỉa vị trí chèn theo hộp bao của tuyến (không
+nhanh hơn), quy hoạch động xấp xỉ có giới hạn số nhãn (tỉ lệ cải thiện tụt từ 45% xuống 3%), gọi quy
+hoạch động dày hơn hoặc với 28 ứng viên (số lần cải thiện không tăng), đặt ứng viên có nhiễu (không
+tăng). Trên pr05 và pr06 với m=4, đổi nhịp khởi động lại, số vòng giáo dục, kích thước quần thể và
+nhiệt độ đều cho kết quả trong cùng một khoảng hẹp.
 
 Các thử nghiệm không cải thiện: `T₀` = 1,5; 2; 3 (0,53%; 0,66%; 0,74%), 800 vòng giáo dục (0,62%),
 bỏ pha gộp, dùng chung kho tuyến giữa các pha, bỏ phá mạnh (chênh lệch trong mức nhiễu giữa các
@@ -563,7 +592,7 @@ Ngoài ra:
 ## 15. Hạn chế và việc còn lại
 
 - Mới so với BKS của 57 cặp (2020) và 50 cặp (2017); chưa có bảng BKS đầy đủ cho cả benchmark.
-- Trên Cordeau với m = 3, 4, trung bình 5 seed còn kém BKS tới 0,70%; trên các instance lớn nhất
+- Trên Cordeau với m = 3, 4, trung bình 5 seed còn kém BKS tới 0,47%; trên các instance lớn nhất
   mỗi lần chạy chỉ kịp 1–2 pha.
 - Chưa chạy lại toàn bộ 304 cặp của benchmark chuẩn, nên chưa có so sánh theo từng nhóm instance
   với Bảng 3 của Amarouche và cộng sự (2020).

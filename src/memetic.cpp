@@ -82,8 +82,10 @@ struct Memetic {
     bool poolReset = true;       // moi pha dung kho tuyen rieng
     int replMode = 2;            // Replace trong vong LNS: 0 khong, 1 luon luon, 2 chi khi nghiem moi gan bang nghiem hien tai
     long long replSlack = 0;
-    int dpMode = 1;              // 0: tat; 1: quy hoach dong tren tuyen khi co nghiem tot nhat moi; 2: them trong improve
+    int dpMode = 2;              // 0: tat; 1: quy hoach dong tren tuyen khi co nghiem tot nhat moi; 2: them trong improve
     int dpCand = 16, dpEvery = 8;
+    int stealEvery = 8;          // > 0: xac suat 1/stealEvery thu stealMove trong improve
+    double stealPenalty = 2.0;
     long long dpCalls = 0, dpHits = 0;
     double tieProb = 1.0;        // xac suat nhan nghiem cung loi ich nhung tong thoi gian dai hon
     double timeLimit = 55;
@@ -507,15 +509,37 @@ struct Memetic {
     struct DpCand { double score; int k, gap; T key; };
     std::vector<std::vector<DpLabel>> dpL;
     std::vector<DpCand> dpC;
-    std::vector<int> dpNode;
+    std::vector<int> dpNode, dpSuf;
+    std::vector<DpLabel> dpX, dpTmp;
 
-    bool routeDP(Sol& s, int ri) {
+    // Tron dpX (bien Pareto) vao A, giu lai bien Pareto cua hop hai danh sach.
+    void dpMerge(std::vector<DpLabel>& A) {
+        if (A.empty()) { A = dpX; return; }
+        dpTmp.clear();
+        size_t a = 0, b = 0, na = A.size(), nb = dpX.size();
+        int mp = -1;
+        while (a < na || b < nb) {
+            const DpLabel& l = (b >= nb || (a < na && (A[a].t < dpX[b].t || (A[a].t == dpX[b].t && A[a].p >= dpX[b].p)))) ? A[a++] : dpX[b++];
+            if (l.p > mp) { mp = l.p; dpTmp.push_back(l); }
+        }
+        A.swap(dpTmp);
+    }
+
+    std::vector<int> dpOwner;
+
+    // steal = true: ung vien gom ca khach dang nam o tuyen khac (bi phat diem); neu duoc chon, khach do bi rut
+    // khoi tuyen cu. Loi ich toan nghiem khi do co the khong tang: noi goi phai tu so sanh va hoan tac.
+    bool routeDP(Sol& s, int ri, bool steal = false) {
         Route& r = s.R[ri];
         int sz = (int)r.seq.size();
         dpCalls++;
         dpC.clear();
+        if (steal) {
+            dpOwner.assign(I.n + 1, -1);
+            for (int q = 0; q < m; q++) for (int c : s.R[q].seq) dpOwner[c] = q;
+        }
         for (int k : cand) {
-            if (s.vis[k]) continue;
+            if (s.vis[k] && (!steal || dpOwner[k] == ri)) continue;
             const T need = I.open[k] + I.serv[k];
             int lo = 0, hi = sz;
             while (lo < hi) {
@@ -532,7 +556,7 @@ struct Memetic {
                 if (bg < 0 || det < bestDet) { bestDet = det; bg = g; }
             }
             if (bg < 0) continue;
-            dpC.push_back({(double)(std::max<T>(bestDet, 0) + I.serv[k]) / (double)I.profit[k], k, bg, I.close[k]});
+            dpC.push_back({(s.vis[k] ? stealPenalty : 1.0) * (double)(std::max<T>(bestDet, 0) + I.serv[k]) / (double)I.profit[k], k, bg, I.close[k]});
         }
         if (dpC.empty()) return false;
         if ((int)dpC.size() > dpCand) {
@@ -549,20 +573,25 @@ struct Memetic {
         int L = (int)dpNode.size();
         if ((int)dpL.size() < L) dpL.resize(L);
         for (int i = 0; i < L; i++) dpL[i].clear();
+        int cur = 0;
+        for (int c : r.seq) cur += I.profit[c];
+        // suf[j] = tong loi ich cua cac nut tu j tro di: can tren cho phan co the them sau nut j - 1.
+        dpSuf.assign(L + 1, 0);
+        for (int i = L - 1; i >= 0; i--) dpSuf[i] = dpSuf[i + 1] + I.profit[dpNode[i]];
         int bestP = -1, bn = -1, bl = -1;
         T bestEnd = 0;
+        // Moi danh sach nhan luon la bien Pareto: thoi diem tang dan, loi ich tang dan.
         for (int i = 0; i < L; i++) {
             int c = dpNode[i];
             auto& Li = dpL[i];
             T st = std::max(I.open[c], I.open[0] + I.d(0, c));
-            if (st <= I.close[c] && st + I.serv[c] + I.d(c, 0) <= I.tmax) Li.push_back({st + I.serv[c], I.profit[c], -1, -1});
-            if (Li.empty()) continue;
-            // Loc Pareto: sap theo thoi diem, chi giu nhan co loi ich tang.
-            std::sort(Li.begin(), Li.end(), [](const DpLabel& a, const DpLabel& b) { return a.t != b.t ? a.t < b.t : a.p > b.p; });
-            size_t w = 0;
-            int mp = -1;
-            for (size_t x = 0; x < Li.size(); x++) if (Li[x].p > mp) { mp = Li[x].p; Li[w++] = Li[x]; }
-            Li.resize(w);
+            if (st <= I.close[c] && st + I.serv[c] + I.d(c, 0) <= I.tmax && I.profit[c] + dpSuf[i + 1] >= cur) {
+                dpX.clear();
+                dpX.push_back({st + I.serv[c], I.profit[c], -1, -1});
+                dpMerge(Li);
+            }
+            size_t w = Li.size();
+            if (!w) continue;
             const T* dc = &I.dist[(size_t)c * (I.n + 1)];
             for (size_t x = 0; x < w; x++) {
                 T end = Li[x].t + dc[0];
@@ -570,17 +599,22 @@ struct Memetic {
             }
             for (int j = i + 1; j < L; j++) {
                 int e = dpNode[j];
-                T de = dc[e], openE = I.open[e], closeE = I.close[e], tail = I.serv[e] + I.d(e, 0);
+                const T de = dc[e], openE = I.open[e], closeE = I.close[e], servE = I.serv[e], tail = servE + I.d(e, 0);
+                const int pe = I.profit[e], needP = cur - pe - dpSuf[j + 1];   // nhan co loi ich thap hon khong the dat cur
+                if (Li[w - 1].p < needP) continue;
+                if (std::max(openE, Li[0].t + de) > closeE) continue;
+                dpX.clear();
                 for (size_t x = 0; x < w; x++) {
+                    if (Li[x].p < needP) continue;
                     T st2 = std::max(openE, Li[x].t + de);
-                    if (st2 > closeE) break;                       // nhan sap theo thoi diem tang dan
-                    if (st2 + tail > I.tmax) break;
-                    dpL[j].push_back({st2 + I.serv[e], Li[x].p + I.profit[e], i, (int)x});
+                    if (st2 > closeE || st2 + tail > I.tmax) break;    // nhan sap theo thoi diem tang dan
+                    T t2 = st2 + servE;
+                    if (!dpX.empty() && dpX.back().t == t2) dpX.back() = {t2, Li[x].p + pe, i, (int)x};
+                    else dpX.push_back({t2, Li[x].p + pe, i, (int)x});
                 }
+                if (!dpX.empty()) dpMerge(dpL[j]);
             }
         }
-        int cur = 0;
-        for (int c : r.seq) cur += I.profit[c];
         if (bestP < cur || (bestP == cur && bestEnd >= r.endArr)) return false;
         std::vector<int> ns;
         for (int n = bn, l = bl; n >= 0;) {
@@ -589,12 +623,37 @@ struct Memetic {
             n = lab.pn; l = lab.pl;
         }
         std::reverse(ns.begin(), ns.end());
-        for (int c : r.seq) s.vis[c] = 0;
-        for (int c : ns) s.vis[c] = 1;
-        s.profit += bestP - cur;
+        for (int c : r.seq) { s.vis[c] = 0; s.profit -= I.profit[c]; }
+        bool touched[64] = {false};
+        for (int c : ns) {
+            if (s.vis[c]) {                               // khach lay tu tuyen khac
+                int q = dpOwner[c];
+                auto& oq = s.R[q].seq;
+                oq.erase(std::find(oq.begin(), oq.end(), c));
+                if (q < 64) touched[q] = true;
+            } else { s.vis[c] = 1; s.profit += I.profit[c]; }
+        }
         r.seq.swap(ns);
         fix(s, ri);
+        if (steal) for (int q = 0; q < m && q < 64; q++) if (touched[q]) fix(s, q);
         if (bestP > cur) dpHits++;
+        return true;
+    }
+
+    // Mot tuyen lay khach cua tuyen khac qua quy hoach dong, cac tuyen con lai duoc lap lai; chi nhan neu loi ich tang.
+    long long stealCalls = 0, stealHits = 0;
+    bool stealMove(Sol& s) {
+        if (m < 2 || m > 64) return false;
+        stealCalls++;
+        Sol t = s;
+        int ri = rng.below(m);
+        if (!routeDP(t, ri, true)) return false;
+        insertAll(t, 0, 2);
+        for (int q = 0; q < m; q++) if (q != ri) routeDP(t, q);
+        insertAll(t, 0, 2);
+        if (t.profit <= s.profit) return false;
+        s.R.swap(t.R); s.vis.swap(t.vis); s.profit = t.profit;
+        stealHits++;
         return true;
     }
 
@@ -602,6 +661,11 @@ struct Memetic {
         for (int round = 0; round < 3; round++) {
             long long before = s.profit;
             if (dpMode >= 2 && rng.below(dpEvery) == 0) for (int r = 0; r < m; r++) routeDP(s, r);
+            if (stealEvery > 0 && round == 0) {
+                // Tren instance ma nuoc di nay hiem khi thanh cong (duoi 3% sau 200 lan thu) thi thu thua hon 8 lan.
+                int every = stealCalls >= 200 && stealHits * 33 < stealCalls ? 8 * stealEvery : stealEvery;
+                if (rng.below(every) == 0) stealMove(s);
+            }
             for (int r = 0; r < m; r++) durationLS(s, r);
             if (m > 1) { relocateInter(s); if (useTwoOptStar) twoOptStar(s); }
             insertAll(s, 0, 2);
@@ -979,12 +1043,14 @@ int main(int argc, char** argv) {
     if (const char* e = getenv("DPMODE")) M.dpMode = atoi(e);
     if (const char* e = getenv("DPCAND")) M.dpCand = atoi(e);
     if (const char* e = getenv("DPEVERY")) M.dpEvery = atoi(e);
+    if (const char* e = getenv("STEAL")) M.stealEvery = atoi(e);
+    if (const char* e = getenv("STEALPEN")) M.stealPenalty = atof(e);
     M.t0 = t0; M.timeLimit = timeLimit; M.outPath = out; M.popSize = popSize; M.eduIters = eduIters;
     if (!logPath.empty()) { M.log.open(logPath); M.log << "time_s,profit\n"; }
     if (!out.empty()) { std::ofstream o(out); }          // luon co file nghiem (rong van hop le)
     M.run();
     if (out.empty()) fputs(formatSolution(M.best).c_str(), stdout);
-    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld phases=%d dp=%lld/%lld total=%.2fs\n",
-            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.phases, M.dpHits, M.dpCalls, M.elapsed());
+    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld phases=%d dp=%lld/%lld steal=%lld/%lld total=%.2fs\n",
+            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.phases, M.dpHits, M.dpCalls, M.stealHits, M.stealCalls, M.elapsed());
     return 0;
 }
