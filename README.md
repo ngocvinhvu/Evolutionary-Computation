@@ -670,7 +670,7 @@ Ngoài ra:
   bản cài lại, không phải mã của tác giả.
 - Solver dừng theo thời gian thực nên kết quả không lặp lại đúng được với cùng seed.
 - Các nghiệm Solomon vượt BKS chỉ hợp lệ khi cắt khoảng cách còn 1 chữ số thập phân. Đây là quy ước
-  của benchmark và của Amarouche và cộng sự (2020); bộ chấm của đề có thể dùng quy ước khác.
+  của benchmark và của Amarouche và cộng sự (2020); đề bài cũng dùng quy ước này (giảng viên đã xác nhận).
 - Tham số (kích thước quần thể, số vòng giáo dục, nhiệt độ, tần suất ghép tuyến) chưa được
   tinh chỉnh.
 - Mới có ablation cho bước ghép tuyến và nước đi lấy khách của tuyến khác, chưa có cho các thành phần
