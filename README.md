@@ -53,7 +53,7 @@ lặp cho đến hết thời gian:                       # mỗi vòng là mộ
         C ← GiáoDục(C)                       # 400 vòng phá – dựng lại + mô phỏng luyện kim
         đưa các tuyến của C vào kho tuyến
         cập nhật P bằng C
-        mỗi 10 thế hệ (khi m ≥ 2):
+        mỗi 3 thế hệ (khi m ≥ 2):
             S ← GhépTuyến(kho tuyến)         # chọn m tuyến rời nhau tốt nhất
             S ← GiáoDục(TìmKiếmCụcBộ(S));  cập nhật P bằng S
         nếu pha trì trệ: lưu 2 cá thể tốt nhất và kho tuyến của pha, sang pha mới
@@ -229,13 +229,20 @@ thành công dưới 3% sau 200 lần thử, tần suất giảm còn 1/64.
 - **Kho tuyến.** Mọi tuyến của các cá thể đã qua giáo dục, và của mỗi nghiệm tốt hơn tìm thấy
   trong pha giáo dục, được lưu lại, mỗi tập khách chỉ lưu
   một tuyến. Khi kho vượt 6000 tuyến thì giữ lại 3000 tuyến có lợi ích cao nhất.
-- **Ghép tuyến.** Mỗi 10 thế hệ, tìm `m` tuyến đôi một không chung khách có tổng lợi ích lớn
-  nhất. Đây là bài toán đóng gói tập hợp (set packing), được giải bằng **nhánh cận tự cài**:
-  - tuyến được sắp theo lợi ích giảm dần;
-  - tập khách của mỗi tuyến lưu dạng bitset nên kiểm tra rời nhau rất nhanh;
-  - cắt nhánh khi `tổng hiện tại + (số tuyến còn thiếu) × lợi ích tuyến đang xét` không vượt
-    được kết quả tốt nhất;
-  - giới hạn 400 000 nút mỗi lần gọi.
+- **Ghép tuyến.** Mỗi 3 thế hệ, tìm `m` tuyến đôi một không chung khách có tổng lợi ích lớn
+  nhất. Đây là bài toán đóng gói tập hợp (set packing), được giải bằng **nhánh cận tự cài với cận
+  Lagrange**, không cần bộ giải LP/MIP:
+  1. Gán cho mỗi khách `k` một giá `λ_k ≥ 0`. Giá trị rút gọn của tuyến `r` là `lợi ích(r) − Σ λ_k` trên
+     các khách của nó. Khi bỏ ràng buộc không trùng khách, tổng mọi `λ_k` cộng `m` giá trị rút gọn
+     dương lớn nhất là một cận trên cho mọi cách ghép.
+  2. Giảm cận này bằng 150 bước dưới gradient: khách bị nhiều tuyến được chọn tranh nhau thì tăng giá,
+     khách không ai chọn thì giảm giá. Giá được giữ lại làm điểm xuất phát cho lần ghép sau.
+  3. Duyệt các tuyến theo giá trị rút gọn giảm dần; cắt nhánh khi `Σ λ + giá trị rút gọn đã chọn +
+     tổng các giá trị rút gọn lớn nhất còn có thể thêm` không vượt được kết quả tốt nhất.
+  4. Tập khách của mỗi tuyến lưu dạng bitset; giới hạn 400 000 nút mỗi lần gọi.
+
+  Bản trước dùng cận `(số tuyến còn thiếu) × lợi ích tuyến đang xét` và ghép mỗi 10 thế hệ. Cận đó bỏ
+  qua việc các tuyến tốt thường trùng khách nên cắt được ít; chạy lại bằng `LAGPACK=0 PACK=10`.
 
 Nghiệm ghép được lấp đầy, qua tìm kiếm cục bộ và giáo dục, rồi vào quần thể. Bước này cho phép
 kết hợp các tuyến tốt tìm thấy ở những thời điểm và cá thể khác nhau.
@@ -344,15 +351,15 @@ hợp lệ theo quy ước KU Leuven.
 
 | | Cordeau (37 cặp) | Solomon (20 cặp) |
 |---|---|---|
-| Nghiệm tốt nhất vượt BKS | 8 | 7 |
-| Nghiệm tốt nhất bằng BKS | 16 | 12 |
-| Nghiệm tốt nhất kém BKS | 13 | 1 |
-| Số lần chạy đạt hoặc vượt BKS | 89/185 | 60/100 |
-| Kém trung bình (nghiệm tốt nhất) | −0,01% | −0,04% |
-| Kém trung bình (trung bình 5 seed) | 0,08% | 0,04% |
-| Kém nhiều nhất (trung bình 5 seed) | 0,47% (pr15, m=4) | 0,20% (rc207, m=2) |
-| Điểm theo công thức của đề, trên 5 seed | 99,89 | 99,94 |
-| Nghiệm hợp lệ khi tính khoảng cách chính xác | 149/185 | 16/100 |
+| Nghiệm tốt nhất vượt BKS | 11 | 4 |
+| Nghiệm tốt nhất bằng BKS | 13 | 13 |
+| Nghiệm tốt nhất kém BKS | 13 | 3 |
+| Số lần chạy đạt hoặc vượt BKS | 82/185 | 55/100 |
+| Kém trung bình (nghiệm tốt nhất) | −0,01% | −0,01% |
+| Kém trung bình (trung bình 5 seed) | 0,13% | 0,08% |
+| Kém nhiều nhất (trung bình 5 seed) | 0,61% (pr15, m=4) | 0,23% (rc203, m=2) |
+| Điểm theo công thức của đề, trên 5 seed | 99,84 | 99,91 |
+| Nghiệm hợp lệ khi tính khoảng cách chính xác | 144/185 | 14/100 |
 
 Điểm theo công thức của đề là trung bình của min(100, 100 × lợi ích / BKS) trên mọi lần chạy.
 
@@ -360,23 +367,23 @@ Các cặp có nghiệm vượt BKS:
 
 | Cặp | BKS | Tốt nhất | Số seed vượt | Hợp lệ khi tính khoảng cách chính xác |
 |---|---|---|---|---|
-| pr20, m=4 | 2115 | 2124 | 4/5 | Không |
-| pr14, m=4 | 1688 | 1695 | 5/5 | Không |
-| pr10, m=4 | 1965 | 1971 | 5/5 | Có |
-| pr13, m=4 | 1392 | 1396 | 4/5 | Có |
+| pr10, m=4 | 1965 | 1971 | 4/5 | Không |
 | pr19, m=3 | 1428 | 1433 | 4/5 | Có |
-| pr10, m=3 | 1582 | 1585 | 2/5 | Không |
-| pr14, m=3 | 1375 | 1376 | 4/5 | Có |
-| pr13, m=2 | 845 | 846 | 2/5 | Có |
-| r202, m=2 | 1353 | 1357 | 4/5 | Không |
-| rc207, m=2 | 1609 | 1611 | 1/5 | Không |
-| rc208, m=2 | 1705 | 1707 | 1/5 | Không |
+| pr14, m=4 | 1688 | 1693 | 3/5 | Không |
+| pr19, m=4 | 1780 | 1785 | 3/5 | Có |
+| pr13, m=4 | 1392 | 1396 | 3/5 | Có |
+| pr20, m=4 | 2115 | 2119 | 2/5 | Không |
+| pr10, m=3 | 1582 | 1586 | 1/5 | Không |
+| pr19, m=2 | 1041 | 1042 | 3/5 | Có |
+| pr08, m=4 | 1392 | 1393 | 2/5 | Có |
+| pr14, m=3 | 1375 | 1376 | 2/5 | Có |
+| pr13, m=2 | 845 | 846 | 1/5 | Có |
+| r202, m=2 | 1353 | 1357 | 2/5 | Không |
 | r205, m=2 | 1402 | 1403 | 1/5 | Không |
-| r209, m=2 | 1423 | 1424 | 1/5 | Không |
-| r210, m=2 | 1438 | 1439 | 2/5 | Có |
-| rc202, m=2 | 1523 | 1524 | 2/5 | Không |
+| rc202, m=2 | 1523 | 1524 | 1/5 | Không |
+| rc207, m=2 | 1609 | 1610 | 1/5 | Không |
 
-Mười bốn cặp còn kém BKS ở nghiệm tốt nhất, từ 1 đến 5 đơn vị; 13 trong số đó là Cordeau. Các lần đo
+Mười sáu cặp còn kém BKS ở nghiệm tốt nhất, từ 1 đến 6 đơn vị; 13 trong số đó là Cordeau. Các lần đo
 khác trong `results/` có nghiệm cao hơn cho vài cặp, ví dụ pr20 m=4 đạt 2135 và pr15 m=4 đạt 2098
 (BKS 2085).
 
@@ -385,7 +392,7 @@ số thập phân với Solomon và 2 chữ số với Cordeau (mục 5.1 của 
 decimal for Solomon's instances and to the second decimal for Cordeau's instances"). Vì vậy các giá
 trị trên so sánh được trực tiếp với BKS 2020. Đã rà các bài trích dẫn bài báo này trên Semantic
 Scholar (17 bài) và không thấy bài nào công bố giá trị cao hơn trên benchmark chuẩn; việc rà chỉ dựa
-trên tóm tắt, nên chưa nhận các giá trị này là kỷ lục mới. Chưa đối chiếu với tài liệu sau 2020, nên chưa nhận các giá trị này là kỷ lục mới.
+trên tóm tắt, nên chưa nhận các giá trị này là kỷ lục mới.
 
 BKS trong Bảng 8 là giá trị tốt nhất MS-ILS tìm được qua toàn bộ thực nghiệm của bài báo, kể cả các
 lần tinh chỉnh tham số và cấu hình chạy chậm, không phải kết quả của một lần chạy thông thường.
@@ -395,10 +402,13 @@ tiếp được: của họ tính trên toàn bộ nhóm instance, của solver 
 trên máy khác.
 
 Solver dừng theo thời gian thực, nên cùng một seed có thể cho kết quả khác nhau giữa các lần chạy,
-tùy máy đang tải đến đâu.
+tùy máy đang tải đến đâu. Ngay sau lần đo trên, cùng chương trình đó chạy lại với cùng 5 seed (xen kẽ với
+cách ghép tuyến cũ, xem mục con về ghép tuyến) chỉ kém BKS trung bình 0,070% thay vì 0,113%, điểm 99,904 thay vì
+99,866; chưa rõ nguyên nhân. Vì vậy chênh lệch dưới khoảng 0,05% giữa hai lần đo ở hai thời điểm khác nhau
+không nói lên bản nào tốt hơn.
 
-Kết quả đầy đủ: `results/bench_memetic_v6_vs_amarouche2020_5seeds.csv`, nghiệm ở
-`results/solutions/bench_memetic_v6_vs_amarouche2020_5seeds/`.
+Kết quả đầy đủ: `results/bench_memetic_v8_vs_amarouche2020_5seeds.csv`, nghiệm ở
+`results/solutions/bench_memetic_v8_vs_amarouche2020_5seeds/`; lần đo lại: `results/ablate_recheck57.csv` (`moi`).
 
 ### So với MS-ILS cài lại
 
@@ -407,17 +417,17 @@ song song; cả 285 nghiệm hợp lệ.
 
 | | Memetic | MS-ILS cài lại |
 |---|---|---|
-| Kém BKS trung bình (trung bình 5 seed), Cordeau | 0,08% | 1,23% |
-| Kém BKS trung bình (trung bình 5 seed), Solomon | 0,04% | 0,25% |
+| Kém BKS trung bình (trung bình 5 seed), Cordeau | 0,13% | 1,23% |
+| Kém BKS trung bình (trung bình 5 seed), Solomon | 0,08% | 0,25% |
 | Kém BKS trung bình (nghiệm tốt nhất), Cordeau | −0,01% | 0,79% |
-| Kém BKS trung bình (nghiệm tốt nhất), Solomon | −0,04% | 0,09% |
-| Nghiệm tốt nhất vượt / bằng / kém BKS | 15 / 28 / 14 | 1 / 14 / 42 |
-| Số lần chạy đạt hoặc vượt BKS | 149/285 | 31/285 |
-| Kém nhiều nhất (trung bình 5 seed) | 0,47% (pr15, m=4) | 3,07% (pr20, m=4) |
-| Điểm theo công thức của đề, Cordeau | 99,89 | 98,77 |
-| Điểm theo công thức của đề, Solomon | 99,94 | 99,75 |
+| Kém BKS trung bình (nghiệm tốt nhất), Solomon | −0,01% | 0,09% |
+| Nghiệm tốt nhất vượt / bằng / kém BKS | 15 / 26 / 16 | 1 / 14 / 42 |
+| Số lần chạy đạt hoặc vượt BKS | 137/285 | 31/285 |
+| Kém nhiều nhất (trung bình 5 seed) | 0,61% (pr15, m=4) | 3,07% (pr20, m=4) |
+| Điểm theo công thức của đề, Cordeau | 99,84 | 98,77 |
+| Điểm theo công thức của đề, Solomon | 99,91 | 99,75 |
 
-So từng cặp theo trung bình 5 seed, Memetic tốt hơn ở 55 cặp, bằng ở 1 và kém ở 1. Theo nghiệm tốt
+So từng cặp theo trung bình 5 seed, Memetic tốt hơn ở 54 cặp, bằng ở 1 và kém ở 2 (r209 và rc202, m=2). Theo nghiệm tốt
 nhất, MS-ILS cài lại không hơn ở cặp nào.
 
 Giới hạn của phép so này:
@@ -491,10 +501,11 @@ Ba vòng tiếp theo, mỗi vòng đo trên đủ 57 cặp × 5 seed × 55 giây
 |---|---|---|---|---|---|
 | Trước ba vòng | 0,155% | 0,076% | 0,127% | 134/285 | `bench_memetic_v4_…` |
 | Vòng 1: lõi quy hoạch động nhanh hơn, gọi cả trong tìm kiếm cục bộ | 0,105% | 0,053% | 0,087% | 151/285 | `bench_memetic_v5_…` |
-| Vòng 2: lấy khách của tuyến khác (đang dùng) | 0,084% | 0,044% | 0,070% | 149/285 | `bench_memetic_v6_…` |
+| Vòng 2: lấy khách của tuyến khác | 0,084% | 0,044% | 0,070% | 149/285 | `bench_memetic_v6_…` |
 | Vòng 3: phá mạnh ở 30% số vòng thay vì 10% (không giữ) | 0,092% | 0,032% | 0,071% | 161/285 | `bench_memetic_v7_…` |
 
-Các cột phần trăm là mức kém BKS trung bình trên 5 seed. Vòng 1 là cải thiện rõ nhất. Vòng 2 chỉ hơn
+Các cột phần trăm là mức kém BKS trung bình trên 5 seed. Bốn phiên bản được đo ở bốn thời điểm khác
+nhau, không xen kẽ, nên các chênh lệch cỡ này có thể chỉ do điều kiện máy. Vòng 1 có chênh lệch lớn nhất. Vòng 2 chỉ hơn
 vòng 1 ở 27 cặp và kém ở 20, nên bằng chứng yếu. Vòng 3 không đổi mức trung bình chung nên mặc định
 vẫn là 10%; chạy lại cấu hình đó bằng biến môi trường `BIGP=0.3`.
 
@@ -507,6 +518,56 @@ nhiệt độ đều cho kết quả trong cùng một khoảng hẹp.
 Các thử nghiệm không cải thiện: `T₀` = 1,5; 2; 3 (0,53%; 0,66%; 0,74%), 800 vòng giáo dục (0,62%),
 bỏ pha gộp, dùng chung kho tuyến giữa các pha, bỏ phá mạnh (chênh lệch trong mức nhiễu giữa các
 seed).
+
+### Ghép tuyến với cận Lagrange
+
+Các phép so dưới đây dùng `tools/ablate.py`: mọi cấu hình chạy xen kẽ trên cùng instance và cùng seed, kiểm
+định Wilcoxon dấu hạng hai phía theo cặp (instance, m).
+
+**Chọn cấu hình** trên 16 cặp nằm ngoài 57 cặp kiểm tra: 8 cặp chuẩn và 8 instance lớn (400, 800 khách) tự
+sinh bằng `tools/gen_large.py`, không phải benchmark đã công bố. 4 seed, 30 giây; mức kém tính so với nghiệm
+tốt nhất trong mọi cấu hình của lần đo:
+
+| Cấu hình | 8 cặp chuẩn | 8 instance lớn | Tất cả | Thắng/hòa/thua | p |
+|---|---|---|---|---|---|
+| Cận cũ, mỗi 10 thế hệ | 0,427% | 1,191% | 0,809% | | |
+| Cận cũ, mỗi 3 thế hệ | 0,408% | 1,105% | 0,756% | 10/1/5 | 0,164 |
+| Cận Lagrange, mỗi 3 thế hệ (đang dùng) | 0,387% | 0,550% | 0,468% | 13/1/2 | 0,002 |
+
+Ở lần đo trước đó với seed khác, tắt hẳn bước ghép tuyến cũ không kém hơn rõ rệt so với để nguyên (0,857%
+so với 0,841%, p = 0,755), tức bản cũ của bước này gần như không đóng góp.
+
+**Kiểm tra** trên 57 cặp, 55 giây, cấu hình chốt trước khi chạy. Lần 1 dùng seed 101–105, lần 2 dùng seed 42, 123,
+2026, 777, 999; số trong bảng là cận cũ mỗi 10 thế hệ → cận Lagrange mỗi 3 thế hệ:
+
+| | Lần 1 | Lần 2 | Gộp 10 seed |
+|---|---|---|---|
+| Kém BKS trung bình, tất cả | 0,086% → 0,063% | 0,078% → 0,070% | 0,082% → 0,066% |
+| Cordeau (37 cặp) | 0,118% → 0,075% | 0,099% → 0,087% | 0,108% → 0,081% |
+| Solomon (20 cặp) | 0,028% → 0,041% | 0,039% → 0,037% | 0,033% → 0,039% |
+| Số lần chạy đạt hoặc vượt BKS | 158 → 163 / 285 | 155 → 158 / 285 | 313 → 321 / 570 |
+| Điểm theo công thức của đề | 99,894 → 99,913 | 99,894 → 99,904 | 99,894 → 99,909 |
+| Số cặp tốt hơn / bằng / kém | 26 / 17 / 14 | 27 / 13 / 17 | 24 / 12 / 21 |
+| p | 0,039 | 0,193 | 0,236 |
+
+**Chưa chứng minh được cận Lagrange tốt hơn trên 57 cặp này.** Lần 1 đạt p < 0,05 nhưng lần 2 thì không, và quy
+tắc chốt trước khi có số liệu lần 2 là xét kết quả gộp. Mức trung bình nghiêng về bản mới ở cả hai lần, chủ yếu nhờ
+Cordeau (gộp: 19 cặp tốt hơn, 10 kém, p = 0,023), nhưng phép tách nhóm này được xem sau khi có kết quả nên chỉ là
+gợi ý. Cận Lagrange vẫn là mặc định vì không thấy kém hơn và có lợi trong phép chọn cấu hình ở trên, nơi chênh lệch
+tập trung ở 8 instance lớn tự sinh. File kết quả: `results/ablate_price2.csv` (`base`, `base3`, `lag3`),
+`results/ablate_holdout57.csv` (`base`, `lag3`) và `results/ablate_recheck57.csv` (`cu`, `moi`).
+
+**Đã thử nhưng không giữ** (mã đã bỏ, số liệu còn trong `results/`):
+
+- *Sinh tuyến mới bằng quy hoạch động theo giá đối ngẫu* (`cg3` trong `ablate_holdout57.csv`): 0,085% trên
+  57 cặp, kém bản đang dùng ở 27 cặp và hơn ở 14.
+- *Quy hoạch động với giá biên*: tính thiệt hại của tuyến cũ và lợi ích của tuyến nhận cho từng khách rồi
+  đưa vào hàm mục tiêu. 84% số nước đi được dự đoán là có lợi thành công (chỉ tính thiệt hại), so với 3%
+  khi không tính giá, nhưng nghiệm cuối không tốt hơn: 0,139%–0,145% so với 0,129% trên 24 cặp
+  (`ablate_dev1.csv`), và không khác biệt rõ trên 8 instance lớn (`ablate_xl1.csv`).
+
+Trong hai phép đo sau cùng này, tắt nước đi lấy khách của tuyến khác (mục 7) cũng không cho kết quả kém
+hơn một cách có ý nghĩa (p = 0,124 và p = 1,0), nên đóng góp của nước đi đó chưa được chứng minh.
 
 ## 13. Build và chạy
 
@@ -573,6 +634,14 @@ Nghiệm được lưu ở `results/solutions/<tên file --out>/<instance>_m<m>_
 (`checker --decimals exact`). Khi chạy nhiều seed, script in thêm bảng tóm tắt theo từng cặp: tốt
 nhất, trung bình, tệ nhất, khoảng cách tới BKS và số seed vượt BKS.
 
+So sánh nhiều cấu hình của `bin/memetic` trên cùng instance và seed; mỗi cấu hình là `tên:BIẾN=giá_trị,…`
+với các biến môi trường của solver:
+
+```
+python3 tools/ablate.py --configs "cu:LAGPACK=0,PACK=10;moi:" --from-ref data/bks_amarouche2020.csv \
+    --seeds 101,102,103,104,105 --time 55 --jobs 8 --out results/ablate.csv
+```
+
 ## 14. Dữ liệu
 
 `data/` chứa 105 instance tải từ trang KU Leuven (https://www.mech.kuleuven.be/en/mim/op):
@@ -587,12 +656,13 @@ và `Tmax` là giờ đóng của depot.
 Ngoài ra:
 
 - `data/reference_kuleuven_2010.csv`: giá trị tham chiếu năm 2010 cho `m` = 1..4.
+- `data/xl_*.txt`: 8 instance lớn tự sinh bằng `tools/gen_large.py`, không phải benchmark.
 - `data/synthetic_test100.txt`: dữ liệu tự sinh bằng `tools/gen_instance.py`, không phải benchmark.
 
 ## 15. Hạn chế và việc còn lại
 
 - Mới so với BKS của 57 cặp (2020) và 50 cặp (2017); chưa có bảng BKS đầy đủ cho cả benchmark.
-- Trên Cordeau với m = 3, 4, trung bình 5 seed còn kém BKS tới 0,47%; trên các instance lớn nhất
+- Trên Cordeau với m = 3, 4, trung bình 5 seed còn kém BKS tới 0,61%; trên các instance lớn nhất
   mỗi lần chạy chỉ kịp 1–2 pha.
 - Chưa chạy lại toàn bộ 304 cặp của benchmark chuẩn, nên chưa có so sánh theo từng nhóm instance
   với Bảng 3 của Amarouche và cộng sự (2020).
@@ -603,7 +673,8 @@ Ngoài ra:
   của benchmark và của Amarouche và cộng sự (2020); bộ chấm của đề có thể dùng quy ước khác.
 - Tham số (kích thước quần thể, số vòng giáo dục, nhiệt độ, tần suất ghép tuyến) chưa được
   tinh chỉnh.
-- Chưa có ablation study cho từng thành phần và chưa vẽ biểu đồ hội tụ.
+- Mới có ablation cho bước ghép tuyến và nước đi lấy khách của tuyến khác, chưa có cho các thành phần
+  còn lại; chưa vẽ biểu đồ hội tụ.
 - Chưa cài Swap giữa các tuyến trong Memetic.
 
 ## 16. Tài liệu tham khảo

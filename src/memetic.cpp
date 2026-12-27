@@ -5,7 +5,8 @@
 //    tim kiem cuc bo: Replace, Or-opt/2-opt trong tuyen, Relocate giua cac tuyen.
 //  - Quy hoach dong tren tung tuyen khi co nghiem tot nhat moi: chon day con loi ich lon nhat tu khach
 //    cua tuyen xen voi cac khach chua phuc vu o gan.
-//  - Kho tuyen + ghep tuyen: chon m tuyen roi nhau co tong loi ich lon nhat bang nhanh can.
+//  - Kho tuyen + ghep tuyen: chon m tuyen roi nhau co tong loi ich lon nhat bang nhanh can,
+//    voi can tren va thu tu duyet lay tu noi long Lagrange.
 //  - Chay theo pha: moi pha la mot quan the moi; khi tri tre thi luu ca the tot nhat va kho tuyen,
 //    roi bat dau pha moi. Cuoi cung gop ca the tinh hoa va kho tuyen cua moi pha.
 // Moi toan tu chi sinh nghiem kha thi; nghiem tot nhat duoc checker noi bo xac nhan truoc khi ghi.
@@ -71,7 +72,7 @@ struct Memetic {
     T triSlack = 2;              // d(i,k)+d(k,j)-d(i,j) > -triSlack (do cat chu so thap phan)
 
     // tham so
-    int popSize = 8, eduIters = 400, packEvery = 10;
+    int popSize = 8, eduIters = 400, packEvery = 3;
     double ruinFrac = 0.1, segFrac = 0.25;
     double tempFactor = 1.0;     // nhiet do dau = tempFactor * loi ich trung binh; dat theo kich thuoc instance trong ham khoi tao
     bool useTwoOptStar = true, richPool = true;
@@ -835,19 +836,21 @@ struct Memetic {
     }
 
     // ---------- kho tuyen + ghep tuyen ----------
+    bool addRoute(const std::vector<int>& seq) {
+        if (seq.empty()) return false;
+        u64 key = 0;
+        int p = 0;
+        for (int c : seq) { key ^= zob[c]; p += I.profit[c]; }
+        if (!poolKeys.insert(key).second) return false;
+        PoolRoute pr{seq, p, std::vector<u64>((I.n + 64) / 64, 0)};
+        for (int c : seq) pr.mask[c >> 6] |= 1ULL << (c & 63);
+        pool.push_back(std::move(pr));
+        return true;
+    }
+
     void addToPool(const Sol& s) {
         if (m < 2) return;
-        size_t W = (I.n + 64) / 64;
-        for (auto& r : s.R) {
-            if (r.seq.empty()) continue;
-            u64 key = 0;
-            int p = 0;
-            for (int c : r.seq) { key ^= zob[c]; p += I.profit[c]; }
-            if (!poolKeys.insert(key).second) continue;
-            PoolRoute pr{r.seq, p, std::vector<u64>(W, 0)};
-            for (int c : r.seq) pr.mask[c >> 6] |= 1ULL << (c & 63);
-            pool.push_back(std::move(pr));
-        }
+        for (auto& r : s.R) addRoute(r.seq);
         if (pool.size() > 6000) {
             std::sort(pool.begin(), pool.end(), [](const PoolRoute& a, const PoolRoute& b) { return a.profit > b.profit; });
             pool.resize(3000);
@@ -878,12 +881,97 @@ struct Memetic {
         }
     }
 
+    // ---------- gia doi ngau tu kho tuyen ----------
+    // Noi long Lagrange cua bai toan chon m tuyen roi nhau: L(lam) = sum lam + tong m gia tri rut gon lon nhat.
+    bool lagPack = true;         // false: nhanh can cu, chi dung can theo loi ich tuyen (de so sanh)
+    std::vector<double> lam, rc, lamBest;
+    double lamUB = 0;
+    long long packCalls = 0, packBetter = 0, packFull = 0;
+    double packTime = 0;
+
+    void reducedCosts(const std::vector<double>& l) {
+        rc.resize(pool.size());
+        for (size_t i = 0; i < pool.size(); i++) { double v = pool[i].profit; for (int c : pool[i].seq) v -= l[c]; rc[i] = v; }
+    }
+
+    void subgradient(int iters, double lb) {
+        lam.resize(I.n + 1, 0.0);
+        lamBest = lam; lamUB = 1e18;
+        std::vector<int> cnt(I.n + 1), ord;
+        double theta = 1.0;
+        int since = 0;
+        for (int it = 0; it < iters; it++) {
+            reducedCosts(lam);
+            ord.resize(pool.size());
+            for (size_t i = 0; i < ord.size(); i++) ord[i] = (int)i;
+            size_t k = std::min<size_t>(m, ord.size());
+            std::partial_sort(ord.begin(), ord.begin() + k, ord.end(), [&](int x, int y) { return rc[x] > rc[y]; });
+            double ub = 0;
+            for (double v : lam) ub += v;
+            std::fill(cnt.begin(), cnt.end(), 0);
+            for (size_t i = 0; i < k; i++) if (rc[ord[i]] > 0) { ub += rc[ord[i]]; for (int c : pool[ord[i]].seq) cnt[c]++; }
+            if (ub < lamUB - 1e-9) { lamUB = ub; lamBest = lam; since = 0; }
+            else if (++since >= 10) { theta *= 0.6; since = 0; }
+            double nn = 0;
+            for (int c = 1; c <= I.n; c++) { int g = 1 - cnt[c]; if (g < 0 || (g > 0 && lam[c] > 0)) nn += g * g; }
+            if (nn == 0 || ub <= lb + 1e-6) break;
+            double step = theta * std::max(1.0, ub - lb) / nn;
+            for (int c = 1; c <= I.n; c++) lam[c] = std::max(0.0, lam[c] - step * (1 - cnt[c]));
+        }
+        lam = lamBest;
+    }
+
+    std::vector<double> packPre;                          // tong cong don cac gia tri rut gon duong
+    double packLam = 0;
+    void packLagDfs(int from, int depth, long long sum, double rcSum) {
+        if (sum > packBest) { packBest = sum; packSel = packCur; }
+        if (depth == m) return;
+        const int P = (int)pool.size(), W = (int)packUsed.size();
+        for (int i = from; i < P; i++) {
+            double top = packPre[std::min(P, i + m - depth)] - packPre[i];
+            if (std::floor(packLam + rcSum + top + 1e-6) <= (double)packBest) return;
+            if (++packNodes > 400000) return;
+            bool disjoint = true;
+            for (int w = 0; w < W; w++) if (packUsed[w] & pool[i].mask[w]) { disjoint = false; break; }
+            if (!disjoint) continue;
+            for (int w = 0; w < W; w++) packUsed[w] |= pool[i].mask[w];
+            packCur.push_back(i);
+            packLagDfs(i + 1, depth + 1, sum + pool[i].profit, rcSum + rc[i]);
+            packCur.pop_back();
+            for (int w = 0; w < W; w++) packUsed[w] &= ~pool[i].mask[w];
+        }
+    }
+
+    void packLagrange() {
+        double t1 = elapsed();
+        packCalls++;
+        long long lb = 0;
+        for (auto& q : pop) lb = std::max(lb, q.s.profit);
+        subgradient(150, (double)lb);
+        reducedCosts(lam);
+        std::vector<int> ord(pool.size());
+        for (size_t i = 0; i < ord.size(); i++) ord[i] = (int)i;
+        std::sort(ord.begin(), ord.end(), [&](int x, int y) { return rc[x] > rc[y]; });
+        std::vector<PoolRoute> np;
+        std::vector<double> nr;
+        for (int i : ord) { np.push_back(std::move(pool[i])); nr.push_back(rc[i]); }
+        pool.swap(np); rc.swap(nr);
+        packPre.assign(pool.size() + 1, 0);
+        for (size_t i = 0; i < pool.size(); i++) packPre[i + 1] = packPre[i] + std::max(0.0, rc[i]);
+        packLam = 0;
+        for (double v : lam) packLam += v;
+        packLagDfs(0, 0, 0, 0);
+        if (packBest > lb) packBetter++;
+        if (packNodes > 400000) packFull++;
+        packTime += elapsed() - t1;
+    }
+
     Sol pack() {
         std::sort(pool.begin(), pool.end(), [](const PoolRoute& a, const PoolRoute& b) { return a.profit > b.profit; });
         packBest = -1; packNodes = 0;
         packCur.clear(); packSel.clear();
         packUsed.assign((I.n + 64) / 64, 0);
-        packDfs(0, 0, 0);
+        if (lagPack) packLagrange(); else packDfs(0, 0, 0);
         Sol s = emptySol();
         int ri = 0;
         for (int idx : packSel) {
@@ -1045,12 +1133,13 @@ int main(int argc, char** argv) {
     if (const char* e = getenv("DPEVERY")) M.dpEvery = atoi(e);
     if (const char* e = getenv("STEAL")) M.stealEvery = atoi(e);
     if (const char* e = getenv("STEALPEN")) M.stealPenalty = atof(e);
+    if (const char* e = getenv("LAGPACK")) M.lagPack = atoi(e);
     M.t0 = t0; M.timeLimit = timeLimit; M.outPath = out; M.popSize = popSize; M.eduIters = eduIters;
     if (!logPath.empty()) { M.log.open(logPath); M.log << "time_s,profit\n"; }
     if (!out.empty()) { std::ofstream o(out); }          // luon co file nghiem (rong van hop le)
     M.run();
     if (out.empty()) fputs(formatSolution(M.best).c_str(), stdout);
-    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld phases=%d dp=%lld/%lld steal=%lld/%lld total=%.2fs\n",
-            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.phases, M.dpHits, M.dpCalls, M.stealHits, M.stealCalls, M.elapsed());
+    fprintf(stderr, "profit=%lld best_time=%.3fs generations=%lld lns_iters=%lld phases=%d dp=%lld/%lld steal=%lld/%lld pack=%lld/%lld/%lld/%.2fs total=%.2fs\n",
+            std::max(0LL, M.bestProfit), M.bestTime, M.generations, M.lnsIters, M.phases, M.dpHits, M.dpCalls, M.stealHits, M.stealCalls, M.packBetter, M.packFull, M.packCalls, M.packTime, M.elapsed());
     return 0;
 }
